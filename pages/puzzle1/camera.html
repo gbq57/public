@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera diagnostics</title>
+<style>
+  body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
+  button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
+  video, img { display: block; max-width: 100%; max-height: 55vh; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
+  [hidden] { display: none; }
+</style>
+<h1>Camera diagnostics</h1>
+<p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
+<button id="start">Start or switch camera</button>
+<label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
+<button id="stop" disabled>Stop camera</button>
+<p id="status" role="status"></p>
+<video id="preview" autoplay muted playsinline></video>
+<fieldset id="controls" disabled>
+  <legend>Camera controls</legend>
+  <div id="settings"></div>
+  <button id="apply">Apply settings</button>
+  <button id="photo">Take photo</button>
+  <button id="record">Start video</button>
+</fieldset>
+<img id="still" alt="Captured photo" hidden>
+<video id="playback" controls playsinline hidden></video>
+<a id="downloadPhoto" hidden>Download photo</a>
+<a id="downloadVideo" hidden>Download video</a>
+<a id="downloadMetadata" hidden>Download photo readings (JSON)</a>
+<button id="sensors">Enable motion and orientation</button>
+<p id="sensorStatus" role="status"></p>
+<h2>Live sensor readings</h2>
+<pre id="live"></pre>
+<h2>Readings at last photo</h2>
+<pre id="snapshot">No photo taken.</pre>
+<h2>Camera report</h2>
+<pre id="report"></pre>
+<script>
+  const byId = id => document.getElementById(id);
+  const media = navigator.mediaDevices;
+  const camera = byId('camera');
+  const say = message => { byId('status').textContent = message; };
+  let stream, track, recorder;
+  let devices = [];
+  let orientation = null, heading = null, motion = null;
+  let sensorsEnabled = false;
+  const now = () => new Date().toISOString();
+  const show = (id, data) => { byId(id).textContent = JSON.stringify(data, null, 2); };
+  const capabilities = () => track?.getCapabilities?.() ?? {};
+
+  function report() {
+    show('report', {
+      secureContext: isSecureContext,
+      cameraAPI: Boolean(media?.getUserMedia),
+      videoRecordingAPI: typeof MediaRecorder !== 'undefined',
+      stillCaptureAPI: typeof ImageCapture !== 'undefined',
+      exposedCameras: devices.map((device, i) => device.label || 'Camera ' + (i + 1)),
+      browserRecognisedConstraints: media?.getSupportedConstraints?.(),
+      activeCameraCapabilities: track ? capabilities() : null,
+      activeCameraSettings: track?.getSettings?.() ?? null
+    });
+  }
+
+  async function listCameras() {
+    if (!media?.enumerateDevices) return;
+    const selected = track?.getSettings().deviceId || camera.value;
+    devices = (await media.enumerateDevices()).filter(device => device.kind === 'videoinput');
+    camera.replaceChildren(new Option('Prefer rear camera', ''));
+    devices.forEach((device, i) => {
+      if (device.deviceId) camera.add(new Option(device.label || 'Camera ' + (i + 1), device.deviceId));
+    });
+    camera.value = devices.some(device => device.deviceId === selected) ? selected : '';
+  }
+
+  function syncButtons(busy = false) {
+    const recording = recorder?.state === 'recording';
+    byId('start').disabled = busy || recording;
+    camera.disabled = busy || recording;
+    byId('stop').disabled = busy || !track;
+    byId('controls').disabled = busy || !track;
+    byId('record').disabled = typeof MediaRecorder === 'undefined';
+    byId('record').textContent = recording ? 'Stop video' : 'Start video';
+  }
+
+  function stopCamera() {
+    if (recorder?.state === 'recording') recorder.stop();
+    stream?.getTracks().forEach(item => item.stop());
+    stream = track = null;
+    byId('preview').srcObject = null;
+    report();
+    syncButtons();
+  }
+
+  function buildControls() {
+    const panel = byId('settings');
+    panel.replaceChildren();
+    const current = track.getSettings();
+    const available = capabilities();
+    for (const key of ['focusMode', 'focusDistance', 'exposureMode', 'exposureTime', 'iso', 'exposureCompensation', 'zoom']) {
+      const range = available[key];
+      const label = document.createElement('label');
+      label.append(key + ' ');
+      if (Array.isArray(range) && range.length) {
+        const input = document.createElement('select');
+        input.add(new Option('Leave unchanged', ''));
+        range.forEach(value => input.add(new Option(value, value)));
+        input.name = key;
+        label.append(input);
+      } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
+        const input = document.createElement('input');
+        Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
+        input.placeholder = String(current[key] ?? range.min);
+        label.append(input, ' (' + range.min + ' to ' + range.max + ')');
+      } else {
+        label.append('not exposed');
+      }
+      const row = document.createElement('div');
+      row.append(label);
+      panel.append(row);
+    }
+  }
+
+  byId('start').onclick = async () => {
+    const selected = camera.value;
+    stopCamera();
+    syncButtons(true);
+    try {
+      if (!media?.getUserMedia) throw new Error('Camera access requires a supported browser and a secure page.');
+      stream = await media.getUserMedia({
+        audio: false, video: selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } }
+      });
+      [track] = stream.getVideoTracks();
+      byId('preview').srcObject = stream;
+      buildControls();
+      await listCameras();
+      say('Camera ready. Try the available controls and compare the active settings below.');
+    } catch (error) { say(error.message); }
+    finally { report(); syncButtons(); }
+  };
+  byId('stop').onclick = () => { stopCamera(); say('Camera stopped.'); };
+
+  byId('apply').onclick = async () => {
+    const active = track;
+    const requested = {};
+    for (const input of byId('settings').querySelectorAll('input, select')) {
+      if (!input.value) continue;
+      if (!input.reportValidity()) return;
+      requested[input.name] = input.type === 'number' ? input.valueAsNumber : input.value;
+    }
+    if (!Object.keys(requested).length) return say('Choose a setting to try.');
+    try {
+      await active.applyConstraints({ advanced: [requested] });
+      const actual = active.getSettings();
+      const unconfirmed = Object.keys(requested).filter(key => actual[key] !== requested[key]);
+      say(unconfirmed.length ? 'Not confirmed at the requested value: ' + unconfirmed.join(', ') : 'Requested settings confirmed by the browser.');
+    } catch (error) { say(error.message); }
+    report();
+  };
+
+  const urls = new Map();
+  function attachBlob(id, blob, filename) {
+    if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
+    const url = URL.createObjectURL(blob);
+    urls.set(id, url);
+    const element = byId(id);
+    if (filename) { element.href = url; element.download = filename; }
+    else element.src = url;
+    element.hidden = false;
+  }
+
+  byId('photo').onclick = async () => {
+    const video = byId('preview');
+    if (!track || video.readyState < 2) return say('Wait for the camera preview.');
+    const readings = { capturedAt: now(), ...sensorReadings(), cameraSettings: track.getSettings() };
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
+    if (!blob) return say('Could not capture a photo.');
+    attachBlob('still', blob);
+    attachBlob('downloadPhoto', blob, 'camera-photo.jpg');
+    attachBlob('downloadMetadata', new Blob([JSON.stringify(readings, null, 2)], { type: 'application/json' }), 'camera-photo.json');
+    show('snapshot', readings);
+    say('Captured a photo from the live video frame.');
+  };
+
+  byId('record').onclick = () => {
+    try {
+      if (recorder?.state === 'recording') {
+        recorder.stop();
+        syncButtons();
+        return;
+      }
+      const capture = new MediaRecorder(stream);
+      recorder = capture;
+      const chunks = [];
+      capture.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      capture.onerror = event => say(event.error?.message || 'Video recording failed.');
+      capture.onstop = () => {
+        const type = capture.mimeType || chunks[0]?.type || '';
+        const blob = new Blob(chunks, { type });
+        if (blob.size) {
+          attachBlob('playback', blob);
+          const extension = type.includes('mp4') ? '.mp4' : type.includes('webm') ? '.webm' : '';
+          attachBlob('downloadVideo', blob, 'camera-video' + extension);
+          say('Video recorded without audio. Format: ' + (type || 'unreported'));
+        } else say('The browser returned no video data.');
+        syncButtons();
+      };
+      capture.start(1000);
+      say('Recording video without audio.');
+      syncButtons();
+    } catch (error) { say(error.message); }
+  };
+
+  function sensorReadings() {
+    return {
+      screenOrientation: screen.orientation?.type ?? null,
+      screenRotationDegrees: screen.orientation?.angle ?? window.orientation ?? null,
+      deviceOrientation: orientation,
+      compassHeading: heading,
+      latestMotion: motion
+    };
+  }
+
+  function readOrientation(event) {
+    if ([event.alpha, event.beta, event.gamma].some(Number.isFinite)) {
+      orientation = { alpha: event.alpha, beta: event.beta, gamma: event.gamma, absolute: event.absolute, sampledAt: now() };
+    }
+    if (Number.isFinite(event.webkitCompassHeading) && event.webkitCompassHeading >= 0) {
+      heading = { degrees: event.webkitCompassHeading, source: 'Browser compass', accuracy: event.webkitCompassAccuracy, sampledAt: now() };
+    } else if (event.absolute && Number.isFinite(event.alpha)) {
+      heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
+    }
+  }
+
+  const axes = value => value ? { x: value.x, y: value.y, z: value.z } : null;
+  function readMotion(event) {
+    motion = {
+      acceleration: axes(event.acceleration), accelerationIncludingGravity: axes(event.accelerationIncludingGravity),
+      rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
+      intervalMs: event.interval, sampledAt: now()
+    };
+  }
+
+  byId('sensors').onclick = async () => {
+    if (sensorsEnabled) return;
+    sensorsEnabled = true;
+    const button = byId('sensors');
+    button.disabled = true;
+    const requests = [
+      [window.DeviceOrientationEvent, [['deviceorientation', readOrientation], ['deviceorientationabsolute', readOrientation]]],
+      [window.DeviceMotionEvent, [['devicemotion', readMotion]]]
+    ];
+    const results = await Promise.all(requests.map(async ([api, listeners]) => {
+      if (!api) return 'API unavailable';
+      try {
+        if (typeof api.requestPermission === 'function' && await api.requestPermission() !== 'granted') return 'Permission denied';
+        for (const [event, handler] of listeners) window.addEventListener(event, handler);
+        return 'Listening (null means no reading received)';
+      } catch (error) { return error.message; }
+    }));
+    byId('sensorStatus').textContent = 'Orientation: ' + results[0] + '. Motion: ' + results[1] + '.';
+  };
+
+  report();
+  listCameras().then(report).catch(() => {});
+  show('live', sensorReadings());
+  setInterval(() => show('live', sensorReadings()), 500);
+</script>
