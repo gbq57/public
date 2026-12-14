@@ -21,7 +21,7 @@
   <legend>Camera controls</legend>
   <div id="settings"></div>
   <button id="apply">Apply settings</button>
-  <button id="max">Try maximum resolution</button>
+  <button id="max">Try portrait 1080p</button>
   <button id="photo">Take photo and start recording</button>
   <button id="record">Start recording</button>
 </fieldset>
@@ -32,6 +32,7 @@
 <a id="downloadVideo" hidden>Download video</a>
 <a id="downloadMetadata" hidden>Download capture report and sensor log (JSON)</a>
 <button id="downloadZip" disabled>Download capture ZIP</button>
+<button id="shareZip" disabled hidden>Share capture ZIP</button>
 <button id="sensors">Enable motion and orientation</button>
 <p id="sensorStatus" role="status"></p>
 <p>Enable sensors before recording. Sensor events and microphone audio are saved with the capture session.</p>
@@ -174,6 +175,13 @@
   const urls = new Map();
   const exports = new Map();
   let zipName;
+  let shareFile;
+  byId('shareZip').hidden = !navigator.share || !navigator.canShare;
+  byId('shareZip').onclick = async () => {
+    if (!shareFile) return;
+    try { await navigator.share({ files: [shareFile] }); }
+    catch (error) { if (error.name !== 'AbortError') say(error.message); }
+  };
   function attachBlob(id, blob, filename) {
     if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
     const url = URL.createObjectURL(blob);
@@ -268,20 +276,21 @@
     finally { button.disabled = zipName !== name || !exports.has('downloadMetadata'); }
   };
 
-  async function maximiseStream() {
-    const limits = capabilities();
-    if (!limits.width?.max || !limits.height?.max) return;
+  const videoTarget = { width: 1080, height: 1920, frameRate: 30 };
+
+  async function setVideoResolution() {
     await track.applyConstraints({
       ...track.getConstraints(),
-      width: { ideal: limits.width.max },
-      height: { ideal: limits.height.max }
+      width: { ideal: videoTarget.width },
+      height: { ideal: videoTarget.height },
+      frameRate: { ideal: videoTarget.frameRate, max: videoTarget.frameRate }
     });
   }
 
   byId('max').onclick = async () => {
     syncButtons(true);
     try {
-      await maximiseStream();
+      await setVideoResolution();
       const { width, height, frameRate } = track.getSettings();
       say('Browser selected ' + width + ' ? ' + height + ' at ' + frameRate + ' fps.');
     } catch (error) { say(error.message); }
@@ -296,9 +305,18 @@
         const capture = new ImageCapture(track);
         const limits = await capture.getPhotoCapabilities();
         readings.photoCapabilities = limits;
-        const requested = {};
-        if (limits.imageWidth?.max) requested.imageWidth = limits.imageWidth.max;
-        if (limits.imageHeight?.max) requested.imageHeight = limits.imageHeight.max;
+        const width = limits.imageWidth?.max;
+        const height = limits.imageHeight?.max;
+        if (!width || !height) throw new Error('The browser did not report still-photo size limits.');
+        const portrait = height > width;
+        const longSide = portrait ? height : width;
+        const shortSide = portrait ? width : height;
+        const unit = Math.floor(Math.min(longSide / 4, shortSide / 3));
+        const requested = {
+          imageWidth: unit * (portrait ? 3 : 4),
+          imageHeight: unit * (portrait ? 4 : 3)
+        };
+        readings.requestedPhotoSize = requested;
         const blob = await capture.takePhoto(requested);
         readings.method = 'ImageCapture';
         return { blob, readings };
@@ -329,7 +347,8 @@
     let microphone;
     try {
       if (byId('preview').readyState < 2) throw new Error('Wait for the camera preview.');
-      const captureReport = { camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
+      await setVideoResolution();
+      const captureReport = { requestedVideo: videoTarget, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
       try { microphone = await media.getUserMedia({ audio: true, video: false }); }
       catch (error) { captureReport.audioError = error.message; }
       const audio = microphone?.getAudioTracks() ?? [];
@@ -357,8 +376,6 @@
             attachBlob('downloadVideo', blob, 'camera-video' + (type.includes('mp4') ? '.mp4' : type.includes('webm') ? '.webm' : ''));
           }
           await initialPhoto;
-          try { await maximiseStream(); }
-          catch (error) { captureReport.resolutionError = error.message; }
           const final = await takeStill(true);
           await saveStill('downloadFinal', final, 'camera-final');
           captureReport.finalPhoto = final.readings;
@@ -377,18 +394,39 @@
           byId('downloadZip').disabled = false;
           report();
           syncButtons();
+          if (!byId('shareZip').hidden) {
+            const name = zipName;
+            try {
+              const zip = await buildZip([...exports.values()]);
+              const file = new File([zip], name, { type: zip.type });
+              if (zipName === name && navigator.canShare({ files: [file] })) {
+                shareFile = file;
+                byId('shareZip').disabled = false;
+              }
+            } catch (error) {
+              if (zipName === name) say('Could not prepare ZIP for sharing: ' + error.message);
+            }
+          }
         }
       };
+      const startingStill = await takeStill(true).catch(error => {
+        captureReport.initialPhotoError = error.message;
+        return null;
+      });
+      captureReport.camera = cameraReport();
       capture.start(1000);
       for (const id of exports.keys()) byId(id).hidden = true;
       exports.clear();
       zipName = null;
+      shareFile = null;
       byId('downloadZip').disabled = true;
+      byId('shareZip').disabled = true;
       recorder = capture;
       captureReport.startedAt = now();
       captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= Date.parse(captureReport.startedAt) - 1000);
       session = captureReport;
-      initialPhoto = takeStill().then(async still => {
+      initialPhoto = Promise.resolve(startingStill).then(async still => {
+        if (!still) return;
         await saveStill('downloadPhoto', still, 'camera-start');
         captureReport.initialPhoto = still.readings;
         show('snapshot', still.readings);
