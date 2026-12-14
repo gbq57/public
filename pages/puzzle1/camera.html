@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (C)</title>
+<title>Camera diagnostics (D)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (C)</h1>
+<h1>Camera diagnostics (D)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
@@ -430,8 +430,8 @@
         ? orientationAtCameraStart : currentOrientation.source === 'gravity'
           ? currentOrientation : orientationAtCameraStart ?? currentOrientation;
       const videoTarget = captureOrientation.landscape
-        ? { width: 1920, height: 1080, frameRate: 30 }
-        : { width: 1080, height: 1920, frameRate: 30 };
+        ? { width: 1920, height: 1440, frameRate: 30 }
+        : { width: 1440, height: 1920, frameRate: 30 };
       const resolutionFallback = await setVideoResolution(videoTarget);
       const captureReport = { requestedVideo: videoTarget, captureOrientation, resolutionFallback, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
       await inputs;
@@ -443,7 +443,8 @@
         }
       }
       const videoStream = new MediaStream([track]);
-      const h264Type = 'video/mp4;codecs=avc1.420028';
+      // Level 5.0 accommodates the frame size of 1920 × 1440.
+      const h264Type = 'video/mp4;codecs=avc1.420032';
       captureReport.requestedVideoType = h264Type;
       captureReport.h264ReportedSupported = MediaRecorder.isTypeSupported(h264Type);
       let capture;
@@ -507,7 +508,7 @@
 
         }
       };
-      captureReport.release = 'C';
+      captureReport.release = 'D';
       captureReport.captureStartMs = Date.now();
       captureReport.captureStartedAt = new Date(captureReport.captureStartMs).toISOString();
       captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= captureReport.captureStartMs - 1000);
