@@ -2,7 +2,8 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Camera diagnostics</title>
+<!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
+<title>Camera diagnostics (A)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -10,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics</h1>
+<h1>Camera diagnostics (A)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
@@ -27,16 +28,11 @@
 </fieldset>
 <img id="still" alt="Captured photo" hidden>
 <video id="playback" controls playsinline hidden></video>
-<a id="downloadPhoto" hidden>Download photo</a>
-<a id="downloadFinal" hidden>Download final photo</a>
-<a id="downloadVideo" hidden>Download video</a>
-<a id="downloadMetadata" hidden>Download capture report and sensor log (JSON)</a>
 <button id="downloadZip" disabled>Download capture ZIP</button>
-<button id="shareZip" disabled hidden>Share capture files</button>
-<span id="shareStatus" role="status"></span>
-<button id="sensors">Enable motion and orientation</button>
+<button id="sensors">Enable microphone and sensors</button>
+<p id="audioStatus" role="status"></p>
 <p id="sensorStatus" role="status"></p>
-<p>Enable sensors before recording. Sensor events and microphone audio are saved with the capture session.</p>
+<p>Starting the camera also enables audio and sensors when permission is granted. The ZIP contains a separate audio file.</p>
 <h2>Live sensor readings</h2>
 <pre id="live"></pre>
 <h2>Readings at last photo</h2>
@@ -137,6 +133,7 @@
   }
 
   byId('start').onclick = async () => {
+    enableInputs();
     const selected = camera.value;
     stopCamera();
     syncButtons(true);
@@ -176,22 +173,11 @@
   const urls = new Map();
   const exports = new Map();
   let zipName;
-  let shareFiles = [];
-  const shareStatus = byId('shareStatus');
-  byId('shareZip').hidden = !navigator.share || !navigator.canShare;
-  byId('shareZip').onclick = async () => {
-    if (!shareFiles.length) return;
-    shareStatus.textContent = 'Opening the share menu…';
-    try {
-      await navigator.share({ files: shareFiles });
-      shareStatus.textContent = 'Capture handed to the share menu.';
-    } catch (error) {
-      shareStatus.textContent = error.name === 'AbortError'
-        ? 'Sharing was cancelled or Android found no share destination.'
-        : 'Sharing failed: ' + error.name + ' — ' + error.message;
-    }
-  };
   function attachBlob(id, blob, filename) {
+    if (!byId(id) && filename) {
+      exports.set(id, { filename, blob });
+      return;
+    }
     if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
     const url = URL.createObjectURL(blob);
     urls.set(id, url);
@@ -351,18 +337,98 @@
     attachBlob(id, still.blob, name + extension);
   }
 
+  let audioInput;
+  let audioReady;
+  let audioError;
+  let audioHistory = [];
+  let audioCapture;
+
+  function enableInputs() {
+    enableSensors();
+    if (audioReady) return audioReady;
+    audioReady = (async () => {
+      let context, input;
+      try {
+        context = new AudioContext();
+        await context.resume();
+        input = await media.getUserMedia({ audio: true });
+        const source = context.createMediaStreamSource(input);
+        const processor = context.createScriptProcessor(2048, 1, 1);
+        const clockOffset = Date.now() - context.currentTime * 1000;
+        processor.onaudioprocess = event => {
+          const data = new Float32Array(event.inputBuffer.getChannelData(0));
+          const at = clockOffset + (event.playbackTime - data.length / context.sampleRate) * 1000;
+          const block = { at, data };
+          audioHistory.push(block);
+          while (audioHistory.length > 1 && audioHistory[1].at < at - 1500) audioHistory.shift();
+          audioCapture?.push(block);
+        };
+        source.connect(processor);
+        processor.connect(context.destination); // The output buffer stays silent.
+        audioInput = { context, input, source, processor };
+        audioError = null;
+      } catch (error) {
+        audioError = error.message;
+        input?.getTracks().forEach(item => item.stop());
+        if (context && context.state !== 'closed') await context.close();
+        audioReady = null;
+      }
+      byId('audioStatus').textContent = audioError ? 'Microphone unavailable: ' + audioError : 'Microphone buffering.';
+    })();
+    return audioReady;
+  }
+
+  function makeWav(blocks, rate, from, until) {
+    const pcm = [];
+    for (const { at, data } of blocks ?? []) {
+      const first = Math.max(0, Math.ceil((from - at) * rate / 1000));
+      const last = Math.min(data.length, Math.ceil((until - at) * rate / 1000));
+      if (last <= first) continue;
+      const buffer = new ArrayBuffer((last - first) * 2);
+      const view = new DataView(buffer);
+      for (let i = first; i < last; i++) {
+        view.setInt16((i - first) * 2, Math.round(Math.max(-1, Math.min(1, data[i])) * 32767), true);
+      }
+      pcm.push({ buffer, at: at + first * 1000 / rate });
+    }
+    if (!pcm.length) return null;
+    const bytes = pcm.reduce((sum, part) => sum + part.buffer.byteLength, 0);
+    const header = new DataView(new ArrayBuffer(44));
+    for (const [offset, word] of [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']]) {
+      for (let i = 0; i < word.length; i++) header.setUint8(offset + i, word.charCodeAt(i));
+    }
+    header.setUint32(4, 36 + bytes, true);
+    header.setUint32(16, 16, true);
+    header.setUint16(20, 1, true);
+    header.setUint16(22, 1, true);
+    header.setUint32(24, rate, true);
+    header.setUint32(28, rate * 2, true);
+    header.setUint16(32, 2, true);
+    header.setUint16(34, 16, true);
+    header.setUint32(40, bytes, true);
+    return {
+      blob: new Blob([header.buffer, ...pcm.map(part => part.buffer)], { type: 'audio/wav' }),
+      startedAt: new Date(pcm[0].at).toISOString(),
+      durationMs: bytes / 2 / rate * 1000
+    };
+  }
+
   async function startRecording() {
     syncButtons(true);
-    let microphone;
+    const inputs = enableInputs();
     try {
       if (byId('preview').readyState < 2) throw new Error('Wait for the camera preview.');
       await setVideoResolution();
       const captureReport = { requestedVideo: videoTarget, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
-      try { microphone = await media.getUserMedia({ audio: true, video: false }); }
-      catch (error) { captureReport.audioError = error.message; }
-      const audio = microphone?.getAudioTracks() ?? [];
-      captureReport.audioTracks = audio.map(item => item.getSettings());
-      const capture = new MediaRecorder(new MediaStream([track, ...audio]));
+      await inputs;
+      if (audioInput) {
+        const until = performance.now() + 3000;
+        while (audioHistory.length < 2 || audioHistory.at(-1).at - audioHistory[0].at < 1000) {
+          if (performance.now() >= until) break;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      }
+      const capture = new MediaRecorder(new MediaStream([track]));
       const chunks = [];
       capture.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       capture.onerror = event => {
@@ -373,9 +439,6 @@
       capture.onstop = async () => {
         syncButtons(true);
         captureReport.stoppedAt = now();
-        captureReport.sensorEndMs ??= Date.now() + 1000;
-        const sensorTail = new Promise(resolve => setTimeout(resolve, Math.max(0, captureReport.sensorEndMs - Date.now())));
-        microphone?.getTracks().forEach(item => item.stop());
         try {
           const type = capture.mimeType || chunks[0]?.type || '';
           const blob = new Blob(chunks, { type });
@@ -386,15 +449,28 @@
           }
           await initialPhoto;
           const final = await takeStill(true);
+          captureReport.sensorEndMs = Date.now() + 1000;
           await saveStill('downloadFinal', final, 'camera-final');
           captureReport.finalPhoto = final.readings;
           show('snapshot', final.readings);
-          say('Final photo: ' + final.readings.width + ' ? ' + final.readings.height + '. Video audio: ' + (audio.length ? 'microphone included' : 'unavailable') + '.');
         } catch (error) {
           captureReport.finalPhotoError = error.message;
           say(error.message);
         } finally {
-          await sensorTail;
+          const tailEnd = captureReport.sensorEndMs ?? Date.now() + 1000;
+          captureReport.sensorEndMs = tailEnd;
+          await new Promise(resolve => setTimeout(resolve, Math.max(0, tailEnd + 150 - Date.now())));
+          if (audioInput) {
+            const wav = makeWav(audioCapture, audioInput.context.sampleRate, captureReport.captureStartMs - 1000, tailEnd);
+            if (wav) {
+              exports.set('audio', { filename: 'camera-audio.wav', blob: wav.blob });
+              captureReport.audio = { startedAt: wav.startedAt, durationMs: wav.durationMs, sampleRate: audioInput.context.sampleRate, timing: 'Estimated from the browser audio clock' };
+            }
+          }
+          if (!captureReport.audio) captureReport.audioError = audioError || 'No microphone samples received.';
+          audioCapture = null;
+          delete captureReport.captureStartMs;
+          say(captureReport.finalPhotoError ? 'Capture saved with a final-photo error. See ZIP report.' : 'Capture ready. Download the ZIP.');
           session = null;
           delete captureReport.sensorEndMs;
           captureReport.finalCamera = cameraReport();
@@ -403,49 +479,37 @@
           byId('downloadZip').disabled = false;
           report();
           syncButtons();
-          if (!byId('shareZip').hidden) {
-            const prefix = zipName.slice(0, -4);
-            shareFiles = [...exports.values()].map(({ filename, blob }) => {
-              const isReport = filename === 'camera-session.json';
-              const name = prefix + '-' + filename.replace(/^camera-/, '').replace(/\.json$/, '.txt');
-              const type = isReport ? 'text/plain' : blob.type.split(';')[0];
-              return new File([blob], name, { type });
-            });
-            if (navigator.canShare({ files: shareFiles })) {
-              byId('shareZip').disabled = false;
-            } else {
-              shareStatus.textContent = 'This browser cannot share these attachments together. You can download the ZIP instead.';
-            }
-          } else shareStatus.textContent = 'This browser does not offer file sharing from this page.';
+
         }
       };
+      captureReport.release = 'A';
+      captureReport.captureStartMs = Date.now();
+      captureReport.captureStartedAt = new Date(captureReport.captureStartMs).toISOString();
+      captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= captureReport.captureStartMs - 1000);
+      session = captureReport;
+      audioCapture = audioHistory.slice();
       const startingStill = await takeStill(true).catch(error => {
         captureReport.initialPhotoError = error.message;
         return null;
       });
       captureReport.camera = cameraReport();
       capture.start(1000);
-      for (const id of exports.keys()) byId(id).hidden = true;
       exports.clear();
       zipName = null;
-      shareFiles = [];
-      shareStatus.textContent = '';
       byId('downloadZip').disabled = true;
-      byId('shareZip').disabled = true;
       recorder = capture;
       captureReport.startedAt = now();
-      captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= Date.parse(captureReport.startedAt) - 1000);
-      session = captureReport;
       initialPhoto = Promise.resolve(startingStill).then(async still => {
         if (!still) return;
         await saveStill('downloadPhoto', still, 'camera-start');
         captureReport.initialPhoto = still.readings;
         show('snapshot', still.readings);
       }).catch(error => { captureReport.initialPhotoError = error.message; });
-      say(audio.length ? 'Recording with microphone audio.' : 'Recording without audio: ' + (captureReport.audioError || 'No microphone track.'));
+      say('Recording silent video. Microphone audio is saved separately.');
       syncButtons();
     } catch (error) {
-      microphone?.getTracks().forEach(item => item.stop());
+      session = null;
+      audioCapture = null;
       say(error.message);
       syncButtons();
     }
@@ -455,7 +519,6 @@
   byId('record').onclick = () => {
     if (recorder?.state === 'recording') {
       syncButtons(true);
-      session.sensorEndMs = Date.now() + 1000;
       recorder.stop();
     } else startRecording();
   };
@@ -500,11 +563,9 @@
     logSensor('motion', motion);
   }
 
-  byId('sensors').onclick = async () => {
+  async function enableSensors() {
     if (sensorsEnabled) return;
     sensorsEnabled = true;
-    const button = byId('sensors');
-    button.disabled = true;
     const requests = [
       [window.DeviceOrientationEvent, [['deviceorientation', readOrientation], ['deviceorientationabsolute', readOrientation]]],
       [window.DeviceMotionEvent, [['devicemotion', readMotion]]]
@@ -518,7 +579,8 @@
       } catch (error) { return error.message; }
     }));
     byId('sensorStatus').textContent = 'Orientation: ' + results[0] + '. Motion: ' + results[1] + '.';
-  };
+  }
+  byId('sensors').onclick = enableInputs;
 
   report();
   listCameras().then(report).catch(() => {});
