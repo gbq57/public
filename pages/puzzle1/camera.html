@@ -21,16 +21,19 @@
   <legend>Camera controls</legend>
   <div id="settings"></div>
   <button id="apply">Apply settings</button>
-  <button id="photo">Take photo</button>
-  <button id="record">Start video</button>
+  <button id="max">Try maximum resolution</button>
+  <button id="photo">Take photo and start recording</button>
+  <button id="record">Start recording</button>
 </fieldset>
 <img id="still" alt="Captured photo" hidden>
 <video id="playback" controls playsinline hidden></video>
 <a id="downloadPhoto" hidden>Download photo</a>
+<a id="downloadFinal" hidden>Download final photo</a>
 <a id="downloadVideo" hidden>Download video</a>
-<a id="downloadMetadata" hidden>Download photo readings (JSON)</a>
+<a id="downloadMetadata" hidden>Download capture report and sensor log (JSON)</a>
 <button id="sensors">Enable motion and orientation</button>
 <p id="sensorStatus" role="status"></p>
+<p>Enable sensors before recording. Sensor events and microphone audio are saved with the capture session.</p>
 <h2>Live sensor readings</h2>
 <pre id="live"></pre>
 <h2>Readings at last photo</h2>
@@ -42,16 +45,21 @@
   const media = navigator.mediaDevices;
   const camera = byId('camera');
   const say = message => { byId('status').textContent = message; };
-  let stream, track, recorder;
+  let stream, track, recorder, session;
   let devices = [];
   let orientation = null, heading = null, motion = null;
   let sensorsEnabled = false;
+  const recentSamples = [];
   const now = () => new Date().toISOString();
   const show = (id, data) => { byId(id).textContent = JSON.stringify(data, null, 2); };
   const capabilities = () => track?.getCapabilities?.() ?? {};
 
   function report() {
-    show('report', {
+    show('report', cameraReport());
+  }
+
+  function cameraReport() {
+    return {
       secureContext: isSecureContext,
       cameraAPI: Boolean(media?.getUserMedia),
       videoRecordingAPI: typeof MediaRecorder !== 'undefined',
@@ -60,7 +68,7 @@
       browserRecognisedConstraints: media?.getSupportedConstraints?.(),
       activeCameraCapabilities: track ? capabilities() : null,
       activeCameraSettings: track?.getSettings?.() ?? null
-    });
+    };
   }
 
   async function listCameras() {
@@ -78,10 +86,13 @@
     const recording = recorder?.state === 'recording';
     byId('start').disabled = busy || recording;
     camera.disabled = busy || recording;
-    byId('stop').disabled = busy || !track;
+    byId('stop').disabled = busy || recording || !track;
+    byId('photo').disabled = recording || typeof MediaRecorder === 'undefined';
+    byId('max').disabled = recording;
+    byId('apply').disabled = recording;
     byId('controls').disabled = busy || !track;
     byId('record').disabled = typeof MediaRecorder === 'undefined';
-    byId('record').textContent = recording ? 'Stop video' : 'Start video';
+    byId('record').textContent = recording ? 'Stop recording' : 'Start recording';
   }
 
   function stopCamera() {
@@ -170,50 +181,141 @@
     element.hidden = false;
   }
 
-  byId('photo').onclick = async () => {
+  async function maximiseStream() {
+    const limits = capabilities();
+    if (!limits.width?.max || !limits.height?.max) return;
+    await track.applyConstraints({
+      ...track.getConstraints(),
+      width: { ideal: limits.width.max },
+      height: { ideal: limits.height.max }
+    });
+  }
+
+  byId('max').onclick = async () => {
+    syncButtons(true);
+    try {
+      await maximiseStream();
+      const { width, height, frameRate } = track.getSettings();
+      say('Browser selected ' + width + ' ? ' + height + ' at ' + frameRate + ' fps.');
+    } catch (error) { say(error.message); }
+    finally { report(); syncButtons(); }
+  };
+
+  async function takeStill(preferMaximum = false) {
     const video = byId('preview');
-    if (!track || video.readyState < 2) return say('Wait for the camera preview.');
     const readings = { capturedAt: now(), ...sensorReadings(), cameraSettings: track.getSettings() };
+    if (preferMaximum && typeof ImageCapture !== 'undefined') {
+      try {
+        const capture = new ImageCapture(track);
+        const limits = await capture.getPhotoCapabilities();
+        readings.photoCapabilities = limits;
+        const requested = {};
+        if (limits.imageWidth?.max) requested.imageWidth = limits.imageWidth.max;
+        if (limits.imageHeight?.max) requested.imageHeight = limits.imageHeight.max;
+        const blob = await capture.takePhoto(requested);
+        readings.method = 'ImageCapture';
+        return { blob, readings };
+      } catch (error) { readings.stillCaptureError = error.message; }
+    }
+    if (video.readyState < 2) throw new Error('Wait for the camera preview.');
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     canvas.getContext('2d').drawImage(video, 0, 0);
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-    if (!blob) return say('Could not capture a photo.');
-    attachBlob('still', blob);
-    attachBlob('downloadPhoto', blob, 'camera-photo.jpg');
-    attachBlob('downloadMetadata', new Blob([JSON.stringify(readings, null, 2)], { type: 'application/json' }), 'camera-photo.json');
-    show('snapshot', readings);
-    say('Captured a photo from the live video frame.');
-  };
+    if (!blob) throw new Error('Could not capture a photo.');
+    readings.method = 'Video frame';
+    return { blob, readings };
+  }
 
-  byId('record').onclick = () => {
+  async function saveStill(id, still, name) {
+    const bitmap = await createImageBitmap(still.blob);
+    Object.assign(still.readings, { width: bitmap.width, height: bitmap.height });
+    bitmap.close();
+    attachBlob('still', still.blob);
+    const extension = still.blob.type === 'image/png' ? '.png' : '.jpg';
+    attachBlob(id, still.blob, name + extension);
+  }
+
+  async function startRecording() {
+    syncButtons(true);
+    let microphone;
     try {
-      if (recorder?.state === 'recording') {
-        recorder.stop();
-        syncButtons();
-        return;
-      }
-      const capture = new MediaRecorder(stream);
-      recorder = capture;
+      if (byId('preview').readyState < 2) throw new Error('Wait for the camera preview.');
+      const captureReport = { camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
+      try { microphone = await media.getUserMedia({ audio: true, video: false }); }
+      catch (error) { captureReport.audioError = error.message; }
+      const audio = microphone?.getAudioTracks() ?? [];
+      captureReport.audioTracks = audio.map(item => item.getSettings());
+      const capture = new MediaRecorder(new MediaStream([track, ...audio]));
       const chunks = [];
       capture.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      capture.onerror = event => say(event.error?.message || 'Video recording failed.');
-      capture.onstop = () => {
-        const type = capture.mimeType || chunks[0]?.type || '';
-        const blob = new Blob(chunks, { type });
-        if (blob.size) {
-          attachBlob('playback', blob);
-          const extension = type.includes('mp4') ? '.mp4' : type.includes('webm') ? '.webm' : '';
-          attachBlob('downloadVideo', blob, 'camera-video' + extension);
-          say('Video recorded without audio. Format: ' + (type || 'unreported'));
-        } else say('The browser returned no video data.');
-        syncButtons();
+      capture.onerror = event => {
+        captureReport.recordingError = event.error?.message || 'Video recording failed.';
+        say(captureReport.recordingError);
+      };
+      let initialPhoto;
+      capture.onstop = async () => {
+        syncButtons(true);
+        captureReport.stoppedAt = now();
+        captureReport.sensorEndMs ??= Date.now() + 1000;
+        const sensorTail = new Promise(resolve => setTimeout(resolve, Math.max(0, captureReport.sensorEndMs - Date.now())));
+        microphone?.getTracks().forEach(item => item.stop());
+        try {
+          const type = capture.mimeType || chunks[0]?.type || '';
+          const blob = new Blob(chunks, { type });
+          captureReport.video = { type, bytes: blob.size };
+          if (blob.size) {
+            attachBlob('playback', blob);
+            attachBlob('downloadVideo', blob, 'camera-video' + (type.includes('mp4') ? '.mp4' : type.includes('webm') ? '.webm' : ''));
+          }
+          await initialPhoto;
+          try { await maximiseStream(); }
+          catch (error) { captureReport.resolutionError = error.message; }
+          const final = await takeStill(true);
+          await saveStill('downloadFinal', final, 'camera-final');
+          captureReport.finalPhoto = final.readings;
+          show('snapshot', final.readings);
+          say('Final photo: ' + final.readings.width + ' ? ' + final.readings.height + '. Video audio: ' + (audio.length ? 'microphone included' : 'unavailable') + '.');
+        } catch (error) {
+          captureReport.finalPhotoError = error.message;
+          say(error.message);
+        } finally {
+          await sensorTail;
+          session = null;
+          delete captureReport.sensorEndMs;
+          captureReport.finalCamera = cameraReport();
+          attachBlob('downloadMetadata', new Blob([JSON.stringify(captureReport, null, 2)], { type: 'application/json' }), 'camera-session.json');
+          report();
+          syncButtons();
+        }
       };
       capture.start(1000);
-      say('Recording video without audio.');
+      recorder = capture;
+      captureReport.startedAt = now();
+      captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= Date.parse(captureReport.startedAt) - 1000);
+      session = captureReport;
+      initialPhoto = takeStill().then(async still => {
+        await saveStill('downloadPhoto', still, 'camera-start');
+        captureReport.initialPhoto = still.readings;
+        show('snapshot', still.readings);
+      }).catch(error => { captureReport.initialPhotoError = error.message; });
+      say(audio.length ? 'Recording with microphone audio.' : 'Recording without audio: ' + (captureReport.audioError || 'No microphone track.'));
       syncButtons();
-    } catch (error) { say(error.message); }
+    } catch (error) {
+      microphone?.getTracks().forEach(item => item.stop());
+      say(error.message);
+      syncButtons();
+    }
+  }
+
+  byId('photo').onclick = startRecording;
+  byId('record').onclick = () => {
+    if (recorder?.state === 'recording') {
+      syncButtons(true);
+      session.sensorEndMs = Date.now() + 1000;
+      recorder.stop();
+    } else startRecording();
   };
 
   function sensorReadings() {
@@ -235,6 +337,15 @@
     } else if (event.absolute && Number.isFinite(event.alpha)) {
       heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
     }
+    if (orientation) logSensor('orientation', { ...orientation, heading });
+  }
+
+  function logSensor(kind, sample) {
+    const entry = { kind, ...sample };
+    const timestamp = Date.parse(entry.sampledAt);
+    recentSamples.push(entry);
+    while (Date.parse(recentSamples[0].sampledAt) < timestamp - 1000) recentSamples.shift();
+    if (session && timestamp <= (session.sensorEndMs ?? Infinity)) session.samples.push(entry);
   }
 
   const axes = value => value ? { x: value.x, y: value.y, z: value.z } : null;
@@ -244,6 +355,7 @@
       rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
       intervalMs: event.interval, sampledAt: now()
     };
+    logSensor('motion', motion);
   }
 
   byId('sensors').onclick = async () => {
