@@ -32,7 +32,7 @@
 <a id="downloadVideo" hidden>Download video</a>
 <a id="downloadMetadata" hidden>Download capture report and sensor log (JSON)</a>
 <button id="downloadZip" disabled>Download capture ZIP</button>
-<button id="shareZip" disabled hidden>Share capture ZIP</button>
+<button id="shareZip" disabled hidden>Share capture files</button>
 <span id="shareStatus" role="status"></span>
 <button id="sensors">Enable motion and orientation</button>
 <p id="sensorStatus" role="status"></p>
@@ -176,14 +176,14 @@
   const urls = new Map();
   const exports = new Map();
   let zipName;
-  let shareFile;
+  let shareFiles = [];
   const shareStatus = byId('shareStatus');
   byId('shareZip').hidden = !navigator.share || !navigator.canShare;
   byId('shareZip').onclick = async () => {
-    if (!shareFile) return;
+    if (!shareFiles.length) return;
     shareStatus.textContent = 'Opening the share menu…';
     try {
-      await navigator.share({ files: [shareFile] });
+      await navigator.share({ files: shareFiles });
       shareStatus.textContent = 'Capture handed to the share menu.';
     } catch (error) {
       shareStatus.textContent = error.name === 'AbortError'
@@ -404,21 +404,17 @@
           report();
           syncButtons();
           if (!byId('shareZip').hidden) {
-            const name = zipName;
-            shareStatus.textContent = 'Preparing the ZIP for sharing…';
-            try {
-              const zip = await buildZip([...exports.values()]);
-              const file = new File([zip], name, { type: zip.type });
-              if (zipName !== name) return;
-              if (navigator.canShare({ files: [file] })) {
-                shareFile = file;
-                byId('shareZip').disabled = false;
-                shareStatus.textContent = '';
-              } else {
-                shareStatus.textContent = 'This browser does not offer sharing for this ZIP. You can download it instead.';
-              }
-            } catch (error) {
-              if (zipName === name) shareStatus.textContent = 'Could not prepare ZIP for sharing: ' + error.message;
+            const prefix = zipName.slice(0, -4);
+            shareFiles = [...exports.values()].map(({ filename, blob }) => {
+              const isReport = filename === 'camera-session.json';
+              const name = prefix + '-' + filename.replace(/^camera-/, '').replace(/\.json$/, '.txt');
+              const type = isReport ? 'text/plain' : blob.type.split(';')[0];
+              return new File([blob], name, { type });
+            });
+            if (navigator.canShare({ files: shareFiles })) {
+              byId('shareZip').disabled = false;
+            } else {
+              shareStatus.textContent = 'This browser cannot share these attachments together. You can download the ZIP instead.';
             }
           } else shareStatus.textContent = 'This browser does not offer file sharing from this page.';
         }
@@ -432,7 +428,7 @@
       for (const id of exports.keys()) byId(id).hidden = true;
       exports.clear();
       zipName = null;
-      shareFile = null;
+      shareFiles = [];
       shareStatus.textContent = '';
       byId('downloadZip').disabled = true;
       byId('shareZip').disabled = true;
