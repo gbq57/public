@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (A)</title>
+<title>Camera diagnostics (B)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (A)</h1>
+<h1>Camera diagnostics (B)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
@@ -428,7 +428,18 @@
           await new Promise(resolve => setTimeout(resolve, 50));
         }
       }
-      const capture = new MediaRecorder(new MediaStream([track]));
+      const videoStream = new MediaStream([track]);
+      const h264Type = 'video/mp4;codecs=avc1.420028';
+      captureReport.requestedVideoType = h264Type;
+      captureReport.h264ReportedSupported = MediaRecorder.isTypeSupported(h264Type);
+      let capture;
+      if (captureReport.h264ReportedSupported) {
+        try { capture = new MediaRecorder(videoStream, { mimeType: h264Type }); }
+        catch (error) { captureReport.h264FallbackReason = error.message; }
+      } else {
+        captureReport.h264FallbackReason = 'Browser did not report support for the requested H.264 profile.';
+      }
+      capture ??= new MediaRecorder(videoStream);
       const chunks = [];
       capture.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       capture.onerror = event => {
@@ -482,7 +493,7 @@
 
         }
       };
-      captureReport.release = 'A';
+      captureReport.release = 'B';
       captureReport.captureStartMs = Date.now();
       captureReport.captureStartedAt = new Date(captureReport.captureStartMs).toISOString();
       captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= captureReport.captureStartMs - 1000);
@@ -493,7 +504,17 @@
         return null;
       });
       captureReport.camera = cameraReport();
-      capture.start(1000);
+      try { capture.start(1000); }
+      catch (error) {
+        if (!capture.mimeType.includes('avc1')) throw error;
+        captureReport.h264FallbackReason = error.message;
+        const fallback = new MediaRecorder(videoStream);
+        fallback.ondataavailable = capture.ondataavailable;
+        fallback.onerror = capture.onerror;
+        fallback.onstop = capture.onstop;
+        capture = fallback;
+        capture.start(1000);
+      }
       exports.clear();
       zipName = null;
       byId('downloadZip').disabled = true;
