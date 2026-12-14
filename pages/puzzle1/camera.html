@@ -33,6 +33,7 @@
 <a id="downloadMetadata" hidden>Download capture report and sensor log (JSON)</a>
 <button id="downloadZip" disabled>Download capture ZIP</button>
 <button id="shareZip" disabled hidden>Share capture ZIP</button>
+<span id="shareStatus" role="status"></span>
 <button id="sensors">Enable motion and orientation</button>
 <p id="sensorStatus" role="status"></p>
 <p>Enable sensors before recording. Sensor events and microphone audio are saved with the capture session.</p>
@@ -176,11 +177,19 @@
   const exports = new Map();
   let zipName;
   let shareFile;
+  const shareStatus = byId('shareStatus');
   byId('shareZip').hidden = !navigator.share || !navigator.canShare;
   byId('shareZip').onclick = async () => {
     if (!shareFile) return;
-    try { await navigator.share({ files: [shareFile] }); }
-    catch (error) { if (error.name !== 'AbortError') say(error.message); }
+    shareStatus.textContent = 'Opening the share menu…';
+    try {
+      await navigator.share({ files: [shareFile] });
+      shareStatus.textContent = 'Capture handed to the share menu.';
+    } catch (error) {
+      shareStatus.textContent = error.name === 'AbortError'
+        ? 'Sharing was cancelled or Android found no share destination.'
+        : 'Sharing failed: ' + error.name + ' — ' + error.message;
+    }
   };
   function attachBlob(id, blob, filename) {
     if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
@@ -396,17 +405,22 @@
           syncButtons();
           if (!byId('shareZip').hidden) {
             const name = zipName;
+            shareStatus.textContent = 'Preparing the ZIP for sharing…';
             try {
               const zip = await buildZip([...exports.values()]);
               const file = new File([zip], name, { type: zip.type });
-              if (zipName === name && navigator.canShare({ files: [file] })) {
+              if (zipName !== name) return;
+              if (navigator.canShare({ files: [file] })) {
                 shareFile = file;
                 byId('shareZip').disabled = false;
+                shareStatus.textContent = '';
+              } else {
+                shareStatus.textContent = 'This browser does not offer sharing for this ZIP. You can download it instead.';
               }
             } catch (error) {
-              if (zipName === name) say('Could not prepare ZIP for sharing: ' + error.message);
+              if (zipName === name) shareStatus.textContent = 'Could not prepare ZIP for sharing: ' + error.message;
             }
-          }
+          } else shareStatus.textContent = 'This browser does not offer file sharing from this page.';
         }
       };
       const startingStill = await takeStill(true).catch(error => {
@@ -419,6 +433,7 @@
       exports.clear();
       zipName = null;
       shareFile = null;
+      shareStatus.textContent = '';
       byId('downloadZip').disabled = true;
       byId('shareZip').disabled = true;
       recorder = capture;
