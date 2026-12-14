@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (B)</title>
+<title>Camera diagnostics (C)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (B)</h1>
+<h1>Camera diagnostics (C)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
@@ -22,7 +22,6 @@
   <legend>Camera controls</legend>
   <div id="settings"></div>
   <button id="apply">Apply settings</button>
-  <button id="max">Try portrait 1080p</button>
   <button id="photo">Take photo and start recording</button>
   <button id="record">Start recording</button>
 </fieldset>
@@ -44,7 +43,7 @@
   const media = navigator.mediaDevices;
   const camera = byId('camera');
   const say = message => { byId('status').textContent = message; };
-  let stream, track, recorder, session;
+  let stream, track, recorder, session, orientationAtCameraStart;
   let devices = [];
   let orientation = null, heading = null, motion = null;
   let sensorsEnabled = false;
@@ -87,7 +86,6 @@
     camera.disabled = busy || recording;
     byId('stop').disabled = busy || recording || !track;
     byId('photo').disabled = recording || typeof MediaRecorder === 'undefined';
-    byId('max').disabled = recording;
     byId('apply').disabled = recording;
     byId('controls').disabled = busy || !track;
     byId('record').disabled = typeof MediaRecorder === 'undefined';
@@ -143,6 +141,7 @@
         audio: false, video: selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } }
       });
       [track] = stream.getVideoTracks();
+      orientationAtCameraStart = chooseOrientation();
       byId('preview').srcObject = stream;
       buildControls();
       await listCameras();
@@ -271,26 +270,34 @@
     finally { button.disabled = zipName !== name || !exports.has('downloadMetadata'); }
   };
 
-  const videoTarget = { width: 1080, height: 1920, frameRate: 30 };
-
-  async function setVideoResolution() {
-    await track.applyConstraints({
-      ...track.getConstraints(),
-      width: { ideal: videoTarget.width },
-      height: { ideal: videoTarget.height },
-      frameRate: { ideal: videoTarget.frameRate, max: videoTarget.frameRate }
-    });
+  function chooseOrientation() {
+    const gravity = motion?.accelerationIncludingGravity;
+    if (gravity && Date.now() - Date.parse(motion.sampledAt) < 500) {
+      const x = Math.abs(gravity.x), y = Math.abs(gravity.y);
+      if (Number.isFinite(gravity.x) && Number.isFinite(gravity.y) &&
+          Math.max(x, y) >= 4 && Math.abs(x - y) >= 2) {
+        return { landscape: x > y, source: 'gravity', gravity };
+      }
+    }
+    const screenType = screen.orientation?.type;
+    return { landscape: screenType ? screenType.startsWith('landscape') : matchMedia('(orientation: landscape)').matches,
+      source: 'screen', screenType };
   }
 
-  byId('max').onclick = async () => {
-    syncButtons(true);
+  async function setVideoResolution(target) {
+    const original = track.getConstraints();
+    const constraints = { ...original, width: { exact: target.width },
+      height: { exact: target.height }, frameRate: { ideal: 30, max: 30 } };
     try {
-      await setVideoResolution();
-      const { width, height, frameRate } = track.getSettings();
-      say('Browser selected ' + width + ' ? ' + height + ' at ' + frameRate + ' fps.');
-    } catch (error) { say(error.message); }
-    finally { report(); syncButtons(); }
-  };
+      await track.applyConstraints(constraints);
+      return null;
+    } catch (error) {
+      if (error.name !== 'OverconstrainedError') throw error;
+      await track.applyConstraints({ ...constraints,
+        width: { ideal: target.width }, height: { ideal: target.height } });
+      return error.constraint || error.message;
+    }
+  }
 
   async function takeStill(preferMaximum = false) {
     const video = byId('preview');
@@ -418,8 +425,15 @@
     const inputs = enableInputs();
     try {
       if (byId('preview').readyState < 2) throw new Error('Wait for the camera preview.');
-      await setVideoResolution();
-      const captureReport = { requestedVideo: videoTarget, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
+      const currentOrientation = chooseOrientation();
+      const captureOrientation = orientationAtCameraStart?.source === 'gravity'
+        ? orientationAtCameraStart : currentOrientation.source === 'gravity'
+          ? currentOrientation : orientationAtCameraStart ?? currentOrientation;
+      const videoTarget = captureOrientation.landscape
+        ? { width: 1920, height: 1080, frameRate: 30 }
+        : { width: 1080, height: 1920, frameRate: 30 };
+      const resolutionFallback = await setVideoResolution(videoTarget);
+      const captureReport = { requestedVideo: videoTarget, captureOrientation, resolutionFallback, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
       await inputs;
       if (audioInput) {
         const until = performance.now() + 3000;
@@ -493,7 +507,7 @@
 
         }
       };
-      captureReport.release = 'B';
+      captureReport.release = 'C';
       captureReport.captureStartMs = Date.now();
       captureReport.captureStartedAt = new Date(captureReport.captureStartMs).toISOString();
       captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= captureReport.captureStartMs - 1000);
