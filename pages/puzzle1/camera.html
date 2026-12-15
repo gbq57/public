@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (I)</title>
+<title>Camera diagnostics (J)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (I)</h1>
+<h1>Camera diagnostics (J)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
@@ -99,7 +99,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    exposureMode: 'Exposure mode', exposureTime: 'Exposure time (100 microsecond units)',
+    exposureMode: 'Exposure mode', exposureTime: 'Shutter time (ms)',
     iso: 'ISO', exposureCompensation: 'Exposure compensation (EV)',
     whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (K)', zoom: 'Zoom'
   };
@@ -107,6 +107,7 @@
   const displaySetting = value => modeLabels[value] ?? value ?? 'Unreported';
   const focusKey = active => 'camera-focus:' + (active.getSettings().deviceId || camera.value || 'default');
   let preferredFocus;
+  let requestedExposure = {};
 
   function describeFocus(active) {
     const current = active.getSettings();
@@ -124,10 +125,14 @@
     }
   }
 
-  async function applyCameraSettings(active, requested) {
+  async function applyCameraSettings(active, requested, clear = []) {
     const { advanced = [], ...original } = active.getConstraints();
-    const replaced = new Set(Object.keys(requested));
+    const replaced = new Set([...Object.keys(requested), ...clear]);
     if (requested.focusMode && requested.focusMode !== 'manual') replaced.add('focusDistance');
+    if (requested.exposureMode && requested.exposureMode !== 'manual') {
+      replaced.add('exposureTime');
+      replaced.add('iso');
+    }
     for (const key of replaced) delete original[key];
     const remaining = advanced.map(group => Object.fromEntries(
       Object.entries(group).filter(([key]) => !replaced.has(key))))
@@ -162,7 +167,9 @@
       const range = available[key];
       const value = current[key];
       const label = document.createElement('label');
-      label.append(title + ' (reported: ' + displaySetting(value) + ') ');
+      const scale = key === 'exposureTime' ? 10 : 1;
+      const shown = key === 'exposureTime' && Number.isFinite(value) ? value / scale : value;
+      label.append(title + ' (reported: ' + displaySetting(shown) + ') ');
       if (Array.isArray(range) && range.length) {
         const input = document.createElement('select');
         if (!range.includes(value)) input.add(new Option('Select a supported mode', ''));
@@ -173,11 +180,15 @@
         label.append(input);
       } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
         const input = document.createElement('input');
-        Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
-        if (Number.isFinite(value) && value >= range.min && value <= range.max) input.value = value;
+        Object.assign(input, { type: 'number', name: key, min: range.min / scale, max: range.max / scale, step: 'any' });
+        if (key === 'iso' || key === 'exposureTime') {
+          const selected = requestedExposure[key];
+          if (Number.isFinite(selected)) input.value = selected / scale;
+          input.placeholder = key === 'iso' ? 'Unspecified' : 'e.g. 10';
+        } else if (Number.isFinite(value) && value >= range.min && value <= range.max) input.value = value;
         input.addEventListener('change', () => applyControl(input));
-        label.append(input, ' Range: ' + range.min + ' to ' + range.max +
-          (range.step > 0 ? ' (step ' + Number(range.step.toPrecision(4)) + ')' : ''));
+        label.append(input, ' Range: ' + range.min / scale + ' to ' + range.max / scale +
+          (range.step > 0 ? ' (step ' + Number((range.step / scale).toPrecision(4)) + ')' : ''));
       } else {
         label.append('Control unavailable');
       }
@@ -185,7 +196,7 @@
       row.append(label);
       panel.append(row);
     }
-    panel.append('ISO and exposure time above describe the camera track. The saved JPEG can report different per-photo values.');
+    panel.append('10 ms = 1/100 s. 20 ms = 1/50 s. Setting shutter time or ISO requests manual exposure. A blank ISO leaves it unspecified. Check the saved JPEG for the settings used for each photo.');
   }
 
   byId('start').onclick = async () => {
@@ -199,6 +210,7 @@
         audio: false, video: selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } }
       });
       [track] = stream.getVideoTracks();
+      requestedExposure = {};
       byId('preview').srcObject = stream;
       await restoreFocus(track);
       buildControls();
@@ -213,11 +225,20 @@
     const active = track;
     if (!active || session || byId('controls').disabled) return;
     if (!input.reportValidity()) return;
-    if (!input.value) {
+    const exposureField = input.name === 'exposureTime' || input.name === 'iso';
+    if (!input.value && !exposureField) {
       buildControls();
       return;
     }
-    const requested = { [input.name]: input.type === 'number' ? input.valueAsNumber : input.value };
+    const clear = input.value ? [] : [input.name];
+    const numeric = input.valueAsNumber * (input.name === 'exposureTime' ? 10 : 1);
+    const requested = input.value ? { [input.name]: input.type === 'number' ? numeric : input.value } : {};
+    if (exposureField && input.value) requested.exposureMode = 'manual';
+    if (exposureField && requested.exposureMode && !capabilities().exposureMode?.includes('manual')) {
+      say('The camera does not expose manual exposure.');
+      buildControls();
+      return;
+    }
     syncButtons(true);
     let preferenceWarning = '';
     if ('focusMode' in requested || 'focusDistance' in requested) {
@@ -234,7 +255,12 @@
       catch { preferenceWarning = ' This browser could not save the focus preference.'; }
     }
     try {
-      await applyCameraSettings(active, requested);
+      await applyCameraSettings(active, requested, clear);
+      if (requested.exposureMode && requested.exposureMode !== 'manual') requestedExposure = {};
+      for (const key of ['exposureTime', 'iso']) {
+        if (key in requested) requestedExposure[key] = requested[key];
+        if (clear.includes(key)) delete requestedExposure[key];
+      }
       const actual = active.getSettings();
       const unconfirmed = Object.keys(requested).filter(key => {
         const value = requested[key];
@@ -532,7 +558,7 @@
     const startedAt = now();
     const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'I', startedAt, camera: cameraReport(), preferredFocus,
+      release: 'J', startedAt, camera: cameraReport(), preferredFocus, requestedExposure: { ...requestedExposure },
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: [],
       samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
