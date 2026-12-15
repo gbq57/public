@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (L)</title>
+<title>Camera diagnostics (M)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -14,7 +14,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (L)</h1>
+<h1>Camera diagnostics (M)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
@@ -35,11 +35,12 @@
 </details>
 <p id="captureStorage" role="status"></p>
 <p id="sensorStatus" hidden></p>
-<p>Starting the camera also enables audio and sensors when permission is granted. The ZIP contains a separate audio file.</p>
+
 <pre id="report" hidden></pre>
 <section id="photoViewer" hidden>
   <h2>Captured photos</h2>
   <label>Photo <select id="photoSelect"></select></label>
+  <button id="deletePhoto">Delete selected photo</button>
   <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
   <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
 </section>
@@ -55,7 +56,8 @@
   let devices = [];
   let orientation = null, heading = null, motion = null;
   let sensorsEnabled = false;
-  const recentSamples = [];
+  let shotSamples;
+  let manualRequest;
   const now = () => new Date().toISOString();
   const show = (id, data) => { byId(id).textContent = JSON.stringify(data, null, 2); };
   const capabilities = () => track?.getCapabilities?.() ?? {};
@@ -94,6 +96,7 @@
     byId('stop').disabled = busy || recording || !track;
     byId('controls').disabled = busy || recording || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || !track || typeof ImageCapture === 'undefined';
+    byId('deletePhoto').disabled = busy || recording || buildingZip || restoringCapture;
     byId('shutter').disabled = byId('record').disabled || Boolean(session?.stoppedAt);
     byId('record').textContent = recording ? 'Stop capture' : 'Auto capture';
   }
@@ -108,7 +111,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (L)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (M)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -248,7 +251,7 @@
   }
 
   byId('start').onclick = async () => {
-    enableInputs();
+    enableSensors();
     const selected = camera.value;
     stopCamera();
     syncButtons(true);
@@ -321,6 +324,8 @@
 
   const exports = new Map();
   let zipName;
+  let captures = [];
+  let nextPhotoNumber = 1;
   let photoUrl;
   const photoSelect = byId('photoSelect');
   const photoImage = byId('photoImage');
@@ -347,9 +352,10 @@
     else photoImage.removeAttribute('src');
   }
 
-  function updatePhotoViewer() {
+  function updatePhotoViewer(selected) {
     photoSelect.replaceChildren(...[...exports].filter(([, file]) => file.blob.type.startsWith('image/'))
       .map(([key, file]) => new Option(file.filename, key)));
+    if (selected && [...photoSelect.options].some(option => option.value === selected)) photoSelect.value = selected;
     byId('photoViewer').hidden = !photoSelect.options.length;
     showPhoto();
   }
@@ -422,20 +428,68 @@
     byId('captureStorage').textContent = message;
   }
 
+  async function savePhotoSet() {
+    exports.delete('downloadMetadata');
+    const photos = captures.flatMap(capture => capture.photos);
+    zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
+    if (zipName) {
+      const report = { release: 'M', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+        ...capture, photoFiles: photos.map(photo => photo.filename)
+      })) };
+      exports.set('downloadMetadata', { filename: 'camera-session.json',
+        blob: new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }) });
+    }
+    try {
+      await useCaptureStore('readwrite', store => zipName
+        ? store.put({ name: zipName, files: [...exports], captures, nextPhotoNumber }, 'latest')
+        : store.delete('latest'));
+      showStorage(zipName ? 'Photo set saved in this browser.' : '');
+    } catch {
+      showStorage('Could not update browser storage. Download the ZIP before leaving.');
+    }
+  }
+
+  byId('deletePhoto').onclick = async () => {
+    const filename = photoSelect.value;
+    if (session || buildingZip || !exports.has(filename) || !confirm('Delete this photo from the set?')) return;
+    const index = photoSelect.selectedIndex;
+    const selected = photoSelect.options[index + 1]?.value ?? photoSelect.options[index - 1]?.value;
+    syncButtons(true);
+    byId('downloadZip').disabled = true;
+    exports.delete(filename);
+    captures = captures.map(capture => ({ ...capture, photos: capture.photos.filter(photo => photo.filename !== filename) }))
+      .filter(capture => capture.photos.length);
+    updatePhotoViewer(selected);
+    await savePhotoSet();
+    byId('downloadZip').disabled = !zipName;
+    syncButtons();
+  };
+
   async function restoreLastCapture() {
     try {
       const last = await useCaptureStore('readonly', store => store.get('latest'));
       if (last) {
-        zipName = last.name;
-        for (const [key, file] of last.files) exports.set(key, file);
-        byId('downloadZip').disabled = false;
+        const stored = new Map(last.files);
+        const metadata = stored.get('downloadMetadata');
+        const legacy = !last.captures && metadata ? JSON.parse(await metadata.blob.text()) : null;
+        captures = last.captures ?? (legacy?.photos?.length ? [legacy] : []);
+        for (const [key, file] of stored) {
+          if (file.blob.type.startsWith('image/')) {
+            exports.set(key, file);
+            const number = Number(file.filename.match(/^photo-(\d+)\./)?.[1]);
+            if (number >= nextPhotoNumber) nextPhotoNumber = number + 1;
+          }
+        }
+        nextPhotoNumber = Math.max(nextPhotoNumber, last.nextPhotoNumber ?? 1);
+        await savePhotoSet();
+        byId('downloadZip').disabled = !zipName;
         updatePhotoViewer();
-        showStorage('Previous capture is available to download.');
       }
     } catch {
       showStorage('Persistent capture storage is unavailable.');
     } finally {
       restoringCapture = false;
+      byId('deletePhoto').disabled = false;
       if (track && !byId('start').disabled) syncButtons();
     }
   }
@@ -526,81 +580,6 @@
     }
   };
 
-  let audioInput;
-  let audioReady;
-  let audioError;
-  let audioHistory = [];
-  let audioCapture;
-
-  function enableInputs() {
-    enableSensors();
-    if (audioReady) return audioReady;
-    audioReady = (async () => {
-      let context, input;
-      try {
-        context = new AudioContext();
-        await context.resume();
-        input = await media.getUserMedia({ audio: true });
-        const source = context.createMediaStreamSource(input);
-        const processor = context.createScriptProcessor(2048, 1, 1);
-        const clockOffset = Date.now() - context.currentTime * 1000;
-        processor.onaudioprocess = event => {
-          const data = new Float32Array(event.inputBuffer.getChannelData(0));
-          const at = clockOffset + (event.playbackTime - data.length / context.sampleRate) * 1000;
-          const block = { at, data };
-          audioHistory.push(block);
-          while (audioHistory.length > 1 && audioHistory[1].at < at - 1500) audioHistory.shift();
-          audioCapture?.push(block);
-        };
-        source.connect(processor);
-        processor.connect(context.destination); // The output buffer stays silent.
-        audioInput = { context, input, source, processor };
-        audioError = null;
-      } catch (error) {
-        audioError = error.message;
-        input?.getTracks().forEach(item => item.stop());
-        if (context && context.state !== 'closed') await context.close();
-        audioReady = null;
-      }
-    })();
-    return audioReady;
-  }
-
-  function makeWav(blocks, rate, from, until) {
-    const pcm = [];
-    for (const { at, data } of blocks ?? []) {
-      const first = Math.max(0, Math.ceil((from - at) * rate / 1000));
-      const last = Math.min(data.length, Math.ceil((until - at) * rate / 1000));
-      if (last <= first) continue;
-      const buffer = new ArrayBuffer((last - first) * 2);
-      const view = new DataView(buffer);
-      for (let i = first; i < last; i++) {
-        view.setInt16((i - first) * 2, Math.round(Math.max(-1, Math.min(1, data[i])) * 32767), true);
-      }
-      pcm.push({ buffer, at: at + first * 1000 / rate });
-    }
-    if (!pcm.length) return null;
-    const bytes = pcm.reduce((sum, part) => sum + part.buffer.byteLength, 0);
-    const header = new DataView(new ArrayBuffer(44));
-    for (const [offset, word] of [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']]) {
-      for (let i = 0; i < word.length; i++) header.setUint8(offset + i, word.charCodeAt(i));
-    }
-    header.setUint32(4, 36 + bytes, true);
-    header.setUint32(16, 16, true);
-    header.setUint16(20, 1, true);
-    header.setUint16(22, 1, true);
-    header.setUint32(24, rate, true);
-    header.setUint32(28, rate * 2, true);
-    header.setUint16(32, 2, true);
-    header.setUint16(34, 16, true);
-    header.setUint32(40, bytes, true);
-    return {
-      blob: new Blob([header.buffer, ...pcm.map(part => part.buffer)], { type: 'audio/wav' }),
-      startedAt: new Date(pcm[0].at).toISOString(),
-      durationMs: bytes / 2 / rate * 1000
-    };
-  }
-
   function playShutterBeep() {
     if (beepContext?.state !== 'running') return;
     const at = beepContext.currentTime;
@@ -627,7 +606,6 @@
   function stopCapture() {
     if (session.stoppedAt) return;
     session.stoppedAt = now();
-    session.sensorEndMs = Date.parse(session.stoppedAt) + 1000;
     syncButtons(true);
     say('Finishing capture...');
   }
@@ -639,6 +617,8 @@
       beepContext ??= new AudioContext();
       beepContext.resume().catch(() => {});
     } catch {}
+    if (!automatic) manualRequest = { at: now(), samples: [] };
+    const sensors = enableSensors();
     let capture, photoSettings, photoCapabilities;
     try {
       capture = new ImageCapture(track);
@@ -654,33 +634,30 @@
       } catch {
         // Some cameras accept takePhoto() but cannot report their still-photo limits.
       }
-      await enableInputs();
+      await sensors;
     } catch (error) {
+      manualRequest = undefined;
       say(error.message);
       syncButtons();
       byId('downloadZip').disabled = !zipName;
       return;
     }
 
-    try {
-      await useCaptureStore('readwrite', store => store.delete('latest'));
-      showStorage('');
-    } catch {
-      showStorage('Could not clear the saved capture. Browser storage may be unavailable.');
-    }
-    exports.clear();
-    updatePhotoViewer();
-    zipName = null;
     const startedAt = now();
-    const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'L', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'M', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
-      sensorStatus: byId('sensorStatus').textContent, photos: [],
-      samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
+      sensorStatus: byId('sensorStatus').textContent, photos: []
     };
-    const photos = new Map();
-    let photoBytes = 0;
+    let photoBytes = [...exports.values()].filter(file => file.blob.type.startsWith('image/'))
+      .reduce((sum, file) => sum + file.blob.size, 0);
+    if (photoBytes >= 256 * 1024 * 1024) {
+      manualRequest = undefined;
+      say('Photo set is full. Delete a photo before starting another capture.');
+      byId('downloadZip').disabled = !zipName;
+      syncButtons();
+      return;
+    }
     const preview = byId('preview');
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 48;
@@ -689,7 +666,6 @@
     autoCapture = automatic;
     manualShot = !automatic;
     session = captureReport;
-    audioCapture = audioHistory.slice();
     byId('downloadZip').disabled = true;
     syncButtons();
     say(automatic ? 'Waiting for the camera to settle...' : 'Preparing photo...');
@@ -731,13 +707,17 @@
         heldFrame = frame ?? reference;
         motionSince = undefined;
         lastShotAt = time;
-        const requestedAt = now();
+        const request = trigger === 'manual' ? manualRequest : undefined;
+        if (request) manualRequest = undefined;
+        const requestedAt = request?.at ?? now();
+        const captureRequestedAt = now();
+        shotSamples = request?.samples ?? [];
         say('Taking photo...');
         let blob;
         try {
           blob = await capture.takePhoto(photoSettings);
         } catch (error) {
-          if (!photoSettings || photos.size || captureReport.stoppedAt) throw error;
+          if (!photoSettings || captureReport.photos.length || captureReport.stoppedAt) throw error;
           captureReport.photoSizeFallback = error.message;
           photoSettings = undefined;
           blob = await capture.takePhoto();
@@ -745,11 +725,13 @@
         const completedAt = now();
         if (!blob.size) throw new Error('The camera returned an empty photo.');
         const extension = blob.type === 'image/png' ? 'png' : 'jpg';
-        const filename = 'photo-' + String(photos.size + 1).padStart(4, '0') + '.' + extension;
-        photos.set(filename, { filename, blob });
-        captureReport.photos.push({ filename, trigger, requestedAt, completedAt, bytes: blob.size, type: blob.type });
+        const filename = 'photo-' + String(nextPhotoNumber++).padStart(4, '0') + '.' + extension;
+        exports.set(filename, { filename, blob });
+        captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
+          type: blob.type, samples: shotSamples });
+        shotSamples = undefined;
         try { playShutterBeep(); } catch {}
-        if (!captureReport.stoppedAt) say('Photos captured: ' + photos.size + '. Move to frame the next shot.');
+        if (!captureReport.stoppedAt) say('Photos captured this run: ' + captureReport.photos.length + '. Move to frame the next shot.');
         photoBytes += blob.size;
         if (!autoCapture) stopCapture();
         if (photoBytes >= 256 * 1024 * 1024) {
@@ -762,49 +744,26 @@
       stopCapture();
     }
 
-    try {
-      const tailEnd = captureReport.sensorEndMs;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, tailEnd + 150 - Date.now())));
-      if (audioInput) {
-        const rate = audioInput.context.sampleRate;
-        const wav = makeWav(audioCapture, rate, leadStart, tailEnd);
-        if (wav) {
-          photos.set('audio', { filename: 'camera-audio.wav', blob: wav.blob });
-          captureReport.audio = { startedAt: wav.startedAt, durationMs: wav.durationMs,
-            sampleRate: rate, timing: 'Estimated from the browser audio clock' };
-        }
-      }
-      if (!captureReport.audio) captureReport.audioError = audioError || 'No microphone samples received.';
-    } catch (error) {
-      captureReport.audioError = error.message;
-    } finally {
-      audioCapture = null;
-      delete captureReport.sensorEndMs;
-      captureReport.finalCamera = cameraReport();
-      exports.clear();
-      for (const [key, file] of photos) exports.set(key, file);
-      exports.set('downloadMetadata', { filename: 'camera-session.json',
-        blob: new Blob([JSON.stringify(captureReport, null, 2)], { type: 'application/json' }) });
-      zipName = zipFilename(startedAt);
-      updatePhotoViewer();
-      try {
-        await useCaptureStore('readwrite', store => store.put({ name: zipName, files: [...exports] }, 'latest'));
-        showStorage('Capture saved in this browser until you start another.');
-      } catch {
-        showStorage('Could not save this capture across reloads. Download the ZIP before leaving.');
-      }
-      session = null;
-      byId('downloadZip').disabled = false;
-      syncButtons();
-      const detail = captureReport.captureError || captureReport.stopReason || 'Capture ZIP ready.';
-      say('Stopped. Photos captured: ' + captureReport.photos.length + '. ' + detail);
+    shotSamples = undefined;
+    manualRequest = undefined;
+    captureReport.finalCamera = cameraReport();
+    if (captureReport.photos.length) {
+      captures.push(captureReport);
+      await savePhotoSet();
+      updatePhotoViewer(captureReport.photos.at(-1).filename);
     }
+    session = null;
+    byId('downloadZip').disabled = !zipName;
+    syncButtons();
+    const detail = captureReport.captureError || captureReport.stopReason || 'Capture ZIP ready.';
+    say('Stopped. Photos added: ' + captureReport.photos.length + '. ' + detail);
   }
 
   byId('shutter').onclick = () => {
     if (!session) return startCapture(false);
     if (session.stoppedAt || !autoCapture) return;
     manualShot = true;
+    manualRequest ??= { at: now(), samples: [] };
     if (beepContext?.state === 'suspended') beepContext.resume().catch(() => {});
   };
 
@@ -827,10 +786,8 @@
 
   function logSensor(kind, sample) {
     const entry = { kind, ...sample };
-    const timestamp = Date.parse(entry.sampledAt);
-    recentSamples.push(entry);
-    while (Date.parse(recentSamples[0].sampledAt) < timestamp - 1000) recentSamples.shift();
-    if (session && timestamp <= (session.sensorEndMs ?? Infinity)) session.samples.push(entry);
+    shotSamples?.push(entry);
+    manualRequest?.samples.push(entry);
   }
 
   const axes = value => value ? { x: value.x, y: value.y, z: value.z } : null;
