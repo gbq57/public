@@ -3,19 +3,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (J)</title>
+<title>Camera diagnostics (K)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   #preview { float: right; width: min(34vw, 180px); max-height: 22vh; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
+  #photoViewport { overflow: auto; max-height: 65vh; background: #eee; }
+  #photoImage { display: block; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (J)</h1>
+<h1>Camera diagnostics (K)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
 <p id="status" role="status"></p>
+<button id="lock">Lock display to portrait</button>
+<button id="record" disabled>Start capture</button>
+<button id="shutter" disabled>Take photo now</button>
+<button id="downloadZip" disabled>Download capture ZIP</button>
+<p id="savedSettings"></p>
 <details id="options"><summary>Capture settings</summary>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
 <button id="stop" disabled>Stop camera</button>
@@ -25,16 +32,18 @@
   <div id="settings"></div>
 </fieldset>
 </details>
-<button id="lock">Lock display to portrait</button>
-<button id="record" disabled>Start capture</button>
-<button id="shutter" disabled>Take photo now</button>
-<button id="downloadZip" disabled>Download capture ZIP</button>
 <p id="captureStorage" role="status"></p>
-<button id="sensors">Enable microphone and sensors</button>
-<p id="audioStatus" role="status"></p>
 <p id="sensorStatus" hidden></p>
 <p>Starting the camera also enables audio and sensors when permission is granted. The ZIP contains a separate audio file.</p>
 <pre id="report" hidden></pre>
+<section id="photoViewer" hidden>
+  <h2>Captured photos</h2>
+  <label>Photo <select id="photoSelect"></select></label>
+  <label>Zoom <select id="photoZoom">
+    <option value="fit">Fit</option><option value="1">100%</option><option value="2">200%</option><option value="4">400%</option>
+  </select></label>
+  <div id="photoViewport"><img id="photoImage" alt="Captured photo"></div>
+</section>
 <script>
   const byId = id => document.getElementById(id);
   const media = navigator.mediaDevices;
@@ -99,15 +108,58 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    exposureMode: 'Exposure mode', exposureTime: 'Shutter time (ms)',
+    exposureMode: 'Exposure mode', exposureTime: 'Shutter speed',
     iso: 'ISO', exposureCompensation: 'Exposure compensation (EV)',
     whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (K)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
-  const displaySetting = value => modeLabels[value] ?? value ?? 'Unreported';
+  const shutterDenominators = [1, 2, 4, 8, 15, 30, 60, 125, 250, 500, 1000, 1600, 2000, 2500, 3200];
+  const compact = value => Number(value.toPrecision(3));
+  const displaySetting = value => typeof value === 'number' ? compact(value) : modeLabels[value] ?? value ?? 'Unreported';
+  const shutterLabel = value => value > 0
+    ? (value >= 10000 ? compact(value / 10000) : '1/' + compact(10000 / value)) + ' s'
+    : 'Unreported';
   const focusKey = active => 'camera-focus:' + (active.getSettings().deviceId || camera.value || 'default');
   let preferredFocus;
   let requestedExposure = {};
+  let exposureModePreference;
+  const exposureKey = active => focusKey(active).replace('camera-focus:', 'camera-exposure:');
+
+  function showSavedSettings(active) {
+    let focus = preferredFocus;
+    let exposure = { ...requestedExposure, exposureMode: exposureModePreference };
+    if (!active) {
+      try {
+        const id = camera.value || localStorage.getItem('camera-last-device');
+        if (id) {
+          focus = JSON.parse(localStorage.getItem('camera-focus:' + id) ?? localStorage.getItem('camera-G-focus:' + id));
+          exposure = JSON.parse(localStorage.getItem('camera-exposure:' + id)) ?? {};
+        }
+      } catch {}
+    }
+    const parts = [];
+    if (focus?.focusMode) parts.push('Focus ' + displaySetting(focus.focusMode));
+    if (focus?.focusDistance != null) parts.push('distance ' + compact(focus.focusDistance));
+    if (exposure.exposureMode) parts.push('Exposure ' + displaySetting(exposure.exposureMode));
+    if (exposure.exposureTime) parts.push(shutterLabel(exposure.exposureTime));
+    if (exposure.iso) parts.push('ISO ' + compact(exposure.iso));
+    byId('savedSettings').textContent = parts.length ? 'Saved preferences ? ' + parts.join(' ? ') : '';
+  }
+
+  async function restoreExposure(active) {
+    requestedExposure = {};
+    exposureModePreference = undefined;
+    try {
+      const id = active.getSettings().deviceId || camera.value || 'default';
+      localStorage.setItem('camera-last-device', id);
+      const saved = JSON.parse(localStorage.getItem(exposureKey(active)));
+      if (!saved) return;
+      const { exposureMode, ...values } = saved;
+      exposureModePreference = exposureMode;
+      requestedExposure = values;
+      await applyCameraSettings(active, saved);
+    } catch {}
+  }
 
   function describeFocus(active) {
     const current = active.getSettings();
@@ -117,7 +169,7 @@
     status.textContent = 'Active focus: ' + mode + '.';
     if (!preferred) return;
     status.textContent += ' Preferred: ' + displaySetting(preferred.focusMode) +
-      (preferred.focusDistance == null ? '' : ', distance ' + preferred.focusDistance) + '.';
+      (preferred.focusDistance == null ? '' : ', distance ' + compact(preferred.focusDistance)) + '.';
     if (current.focusMode !== preferred.focusMode ||
         (preferred.focusDistance != null && (!Number.isFinite(current.focusDistance) ||
           Math.abs(current.focusDistance - preferred.focusDistance) > 0.00001))) {
@@ -167,10 +219,22 @@
       const range = available[key];
       const value = current[key];
       const label = document.createElement('label');
-      const scale = key === 'exposureTime' ? 10 : 1;
-      const shown = key === 'exposureTime' && Number.isFinite(value) ? value / scale : value;
-      label.append(title + ' (reported: ' + displaySetting(shown) + ') ');
-      if (Array.isArray(range) && range.length) {
+      const shown = key === 'exposureTime' ? shutterLabel(value) : displaySetting(value);
+      label.append(title + ' (reported: ' + shown + ') ');
+      if (key === 'exposureTime' && Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
+        const input = document.createElement('select');
+        input.name = key;
+        input.add(new Option('Unspecified', ''));
+        for (const denominator of shutterDenominators) {
+          const units = 10000 / denominator;
+          if (units >= range.min && units <= range.max) {
+            input.add(new Option(denominator === 1 ? '1 s' : '1/' + denominator + ' s', String(units)));
+          }
+        }
+        input.value = requestedExposure.exposureTime ?? '';
+        input.addEventListener('change', () => applyControl(input));
+        label.append(input);
+      } else if (Array.isArray(range) && range.length) {
         const input = document.createElement('select');
         if (!range.includes(value)) input.add(new Option('Select a supported mode', ''));
         range.forEach(mode => input.add(new Option(displaySetting(mode), mode)));
@@ -180,15 +244,15 @@
         label.append(input);
       } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
         const input = document.createElement('input');
-        Object.assign(input, { type: 'number', name: key, min: range.min / scale, max: range.max / scale, step: 'any' });
+        Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
         if (key === 'iso' || key === 'exposureTime') {
           const selected = requestedExposure[key];
-          if (Number.isFinite(selected)) input.value = selected / scale;
+          if (Number.isFinite(selected)) input.value = selected;
           input.placeholder = key === 'iso' ? 'Unspecified' : 'e.g. 10';
         } else if (Number.isFinite(value) && value >= range.min && value <= range.max) input.value = value;
         input.addEventListener('change', () => applyControl(input));
-        label.append(input, ' Range: ' + range.min / scale + ' to ' + range.max / scale +
-          (range.step > 0 ? ' (step ' + Number((range.step / scale).toPrecision(4)) + ')' : ''));
+        label.append(input, ' Range: ' + compact(range.min) + ' to ' + compact(range.max) +
+          (range.step > 0 ? ' (step ' + compact(range.step) + ')' : ''));
       } else {
         label.append('Control unavailable');
       }
@@ -196,7 +260,7 @@
       row.append(label);
       panel.append(row);
     }
-    panel.append('10 ms = 1/100 s. 20 ms = 1/50 s. Setting shutter time or ISO requests manual exposure. A blank ISO leaves it unspecified. Check the saved JPEG for the settings used for each photo.');
+    panel.append('Setting shutter time or ISO requests manual exposure. A blank ISO leaves it unspecified. Check the saved JPEG for the settings used for each photo.');
   }
 
   byId('start').onclick = async () => {
@@ -210,9 +274,10 @@
         audio: false, video: selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } }
       });
       [track] = stream.getVideoTracks();
-      requestedExposure = {};
       byId('preview').srcObject = stream;
       await restoreFocus(track);
+      await restoreExposure(track);
+      showSavedSettings(track);
       buildControls();
       await listCameras();
       say(typeof ImageCapture === 'undefined' ? 'This browser does not support still-photo capture.' : 'Camera ready.');
@@ -231,8 +296,8 @@
       return;
     }
     const clear = input.value ? [] : [input.name];
-    const numeric = input.valueAsNumber * (input.name === 'exposureTime' ? 10 : 1);
-    const requested = input.value ? { [input.name]: input.type === 'number' ? numeric : input.value } : {};
+    const numeric = Number(input.value);
+    const requested = input.value ? { [input.name]: (input.type === 'number' || exposureField) ? numeric : input.value } : {};
     if (exposureField && input.value) requested.exposureMode = 'manual';
     if (exposureField && requested.exposureMode && !capabilities().exposureMode?.includes('manual')) {
       say('The camera does not expose manual exposure.');
@@ -261,6 +326,12 @@
         if (key in requested) requestedExposure[key] = requested[key];
         if (clear.includes(key)) delete requestedExposure[key];
       }
+      if (exposureField || requested.exposureMode) {
+        exposureModePreference = requested.exposureMode ?? exposureModePreference;
+        try {
+          localStorage.setItem(exposureKey(active), JSON.stringify({ ...requestedExposure, exposureMode: exposureModePreference }));
+        } catch { preferenceWarning = ' This browser could not save the exposure preference.'; }
+      }
       const actual = active.getSettings();
       const unconfirmed = Object.keys(requested).filter(key => {
         const value = requested[key];
@@ -272,6 +343,7 @@
     } catch (error) { say(error.message + preferenceWarning); }
     finally {
       describeFocus(active);
+      showSavedSettings(active);
       buildControls();
       report();
       syncButtons();
@@ -280,6 +352,36 @@
 
   const exports = new Map();
   let zipName;
+  let photoUrl;
+  const photoSelect = byId('photoSelect');
+  const photoImage = byId('photoImage');
+
+  function resizePhoto() {
+    const zoom = byId('photoZoom').value;
+    photoImage.style.width = zoom === 'fit' ? 'auto' : photoImage.naturalWidth * Number(zoom) + 'px';
+    photoImage.style.maxWidth = zoom === 'fit' ? '100%' : 'none';
+  }
+
+  function showPhoto() {
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    const photo = exports.get(photoSelect.value);
+    photoUrl = photo ? URL.createObjectURL(photo.blob) : undefined;
+    if (photoUrl) photoImage.src = photoUrl;
+    else photoImage.removeAttribute('src');
+    byId('photoViewport').scrollTo(0, 0);
+  }
+
+  function updatePhotoViewer() {
+    photoSelect.replaceChildren(...[...exports].filter(([, file]) => file.blob.type.startsWith('image/'))
+      .map(([key, file]) => new Option(file.filename, key)));
+    byId('photoViewer').hidden = !photoSelect.options.length;
+    byId('photoZoom').value = 'fit';
+    showPhoto();
+  }
+
+  photoSelect.onchange = showPhoto;
+  photoImage.onload = resizePhoto;
+  byId('photoZoom').onchange = resizePhoto;
   let buildingZip = false;
   let captureDb;
   let restoringCapture = true;
@@ -314,6 +416,7 @@
         zipName = last.name;
         for (const [key, file] of last.files) exports.set(key, file);
         byId('downloadZip').disabled = false;
+        updatePhotoViewer();
         showStorage('Previous capture is available to download.');
       }
     } catch {
@@ -446,7 +549,6 @@
         if (context && context.state !== 'closed') await context.close();
         audioReady = null;
       }
-      byId('audioStatus').textContent = audioError ? 'Microphone unavailable: ' + audioError : 'Microphone buffering.';
     })();
     return audioReady;
   }
@@ -554,11 +656,12 @@
       showStorage('Could not clear the saved capture. Browser storage may be unavailable.');
     }
     exports.clear();
+    updatePhotoViewer();
     zipName = null;
     const startedAt = now();
     const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'J', startedAt, camera: cameraReport(), preferredFocus, requestedExposure: { ...requestedExposure },
+      release: 'K', startedAt, camera: cameraReport(), preferredFocus, requestedExposure: { ...requestedExposure },
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: [],
       samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
@@ -668,6 +771,7 @@
       exports.set('downloadMetadata', { filename: 'camera-session.json',
         blob: new Blob([JSON.stringify(captureReport, null, 2)], { type: 'application/json' }) });
       zipName = zipFilename(startedAt);
+      updatePhotoViewer();
       try {
         await useCaptureStore('readwrite', store => store.put({ name: zipName, files: [...exports] }, 'latest'));
         showStorage('Capture saved in this browser until you start another.');
@@ -740,10 +844,12 @@
     }));
     byId('sensorStatus').textContent = 'Orientation: ' + results[0] + '. Motion: ' + results[1] + '.';
   }
-  byId('sensors').onclick = enableInputs;
+
 
   report();
   listCameras().then(report).catch(() => {});
+  camera.onchange = () => showSavedSettings();
+  showSavedSettings();
   restoreLastCapture();
   byId('lock').onclick = async () => {
     try {
