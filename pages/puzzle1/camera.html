@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (R)</title>
+<title>Camera diagnostics (S)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -21,7 +21,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (R)</h1>
+<h1>Camera diagnostics (S)</h1>
 <div class="cameraBar">
   <video id="preview" width="640" height="480" autoplay muted playsinline></video>
   <div class="captureButtons">
@@ -48,6 +48,7 @@
 </details>
 <p id="captureStorage" role="status"></p>
 <p id="sensorStatus" hidden></p>
+<p id="locationStatus" role="status" hidden></p>
 <p id="magnetometerStatus" role="status" hidden></p>
 
 <pre id="report" hidden></pre>
@@ -57,6 +58,7 @@
   <button id="deletePhoto">Delete photo</button>
   <button id="clearPhotos" disabled>Delete all photos</button>
   <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
+  <p id="photoLocation"></p>
   <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
 </section>
 <script>
@@ -72,6 +74,36 @@
   let orientation = null, heading = null, motion = null;
   let sensorsEnabled = false;
   let shotSamples;
+  let locationWatch;
+  let latestLocation;
+
+  function startLocation() {
+    const status = byId('locationStatus');
+    status.hidden = false;
+    if (!navigator.geolocation) {
+      status.textContent = 'Location unavailable in this browser.';
+      return;
+    }
+    status.textContent = 'Waiting for location.';
+    locationWatch = navigator.geolocation.watchPosition(position => {
+      const { latitude, longitude, accuracy, altitude, altitudeAccuracy } = position.coords;
+      latestLocation = {
+        latitude, longitude, accuracyMetres: accuracy,
+        altitudeMetres: altitude, altitudeAccuracyMetres: altitudeAccuracy,
+        measuredAt: new Date(position.timestamp).toISOString()
+      };
+      status.textContent = 'Location available (estimated accuracy ' + compact(accuracy) + ' m).';
+    }, error => {
+      status.textContent = 'Location unavailable. ' + error.message;
+    }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 });
+  }
+
+  function stopLocation() {
+    if (locationWatch != null) navigator.geolocation.clearWatch(locationWatch);
+    locationWatch = undefined;
+    latestLocation = undefined;
+    byId('locationStatus').hidden = true;
+  }
   let magnetometer;
   let manualRequest;
   const now = () => new Date().toISOString();
@@ -121,6 +153,7 @@
   }
 
   function stopCamera() {
+    stopLocation();
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
@@ -130,7 +163,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (R)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (S)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -285,6 +318,7 @@
       });
       [track] = stream.getVideoTracks();
       byId('preview').srcObject = stream;
+      startLocation();
       await restoreFocus(track);
       await restoreOptions(track);
       showSavedSettings(track);
@@ -371,6 +405,13 @@
     fitPhoto();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     const photo = exports.get(photoSelect.value);
+    const location = captures.flatMap(capture => capture.photos)
+      .find(entry => entry.filename === photoSelect.value)?.location;
+    byId('photoLocation').textContent = location
+      ? location.latitude.toFixed(5) + ', ' + location.longitude.toFixed(5) +
+        ' ? estimated accuracy ' + compact(location.accuracyMetres) + ' m' +
+        ' ? fix age ' + compact(location.ageMs / 1000) + ' s'
+      : photo ? 'No location recorded for this photo.' : '';
     photoUrl = photo ? URL.createObjectURL(photo.blob) : undefined;
     if (photoUrl) photoImage.src = photoUrl;
     else photoImage.removeAttribute('src');
@@ -457,7 +498,7 @@
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'R', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+      const report = { release: 'S', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
         ...capture, photoFiles: photos.map(photo => photo.filename)
       })) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
@@ -702,7 +743,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'R', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'S', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -768,6 +809,8 @@
         if (request) manualRequest = undefined;
         const requestedAt = request?.at ?? now();
         const captureRequestedAt = now();
+        const location = latestLocation ? { ...latestLocation,
+          ageMs: Math.max(0, Date.parse(captureRequestedAt) - Date.parse(latestLocation.measuredAt)) } : null;
         shotSamples = request?.samples ?? [];
         say('Taking photo...');
         let blob;
@@ -785,7 +828,7 @@
         const filename = 'photo-' + String(nextPhotoNumber++).padStart(4, '0') + '.' + extension;
         exports.set(filename, { filename, blob });
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, samples: shotSamples });
+          type: blob.type, location, samples: shotSamples });
         shotSamples = undefined;
         try { playShutterBeep(); } catch {}
         if (!captureReport.stoppedAt) say('Photos captured this run: ' + captureReport.photos.length + '. Move to frame the next shot.');
