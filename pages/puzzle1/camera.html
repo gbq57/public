@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (S)</title>
+<title>Camera diagnostics (T)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -21,7 +21,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (S)</h1>
+<h1>Camera diagnostics (T)</h1>
 <div class="cameraBar">
   <video id="preview" width="640" height="480" autoplay muted playsinline></video>
   <div class="captureButtons">
@@ -163,7 +163,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (S)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (K)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -493,14 +493,43 @@
     byId('captureStorage').textContent = message;
   }
 
+  function summarizePhoto({ samples, ...photo }) {
+    if (!samples) return photo;
+    const motion = samples.filter(sample => sample.kind === 'motion');
+    const orientations = samples.filter(sample => sample.kind === 'orientation');
+    const magnetic = samples.filter(sample => sample.kind === 'magnetometer');
+    const shutterTime = Date.parse(photo.captureRequestedAt ?? photo.requestedAt);
+    const nearest = readings => readings.reduce((best, sample) => {
+      const distance = reading => Math.abs(Date.parse(reading.sampledAt) - shutterTime);
+      return !best || distance(sample) < distance(best) ? sample : best;
+    }, null);
+    const peak = values => values.length ? Math.max(...values) : null;
+    const magnitudes = (key, axes) => motion.map(reading => axes.map(axis => reading[key]?.[axis]))
+      .filter(values => values.every(Number.isFinite)).map(values => Math.hypot(...values));
+    const angular = nearest(orientations.filter(reading => reading.absolute)) ?? nearest(orientations);
+    let topEdgeBearingDegrees = null;
+    if (angular?.absolute && Number.isFinite(angular.alpha) && Number.isFinite(angular.beta)) {
+      const horizontal = Math.cos(angular.beta * Math.PI / 180);
+      if (Math.abs(horizontal) >= Math.sin(10 * Math.PI / 180)) {
+        topEdgeBearingDegrees = (360 - angular.alpha + (horizontal < 0 ? 180 : 0)) % 360;
+      }
+    }
+    return {
+      ...photo, accelerometer: nearest(motion), angular, topEdgeBearingDegrees, magnetic: nearest(magnetic),
+      movement: {
+        peakLinearAccelerationMetresPerSecondSquared: peak(magnitudes('acceleration', ['x', 'y', 'z'])),
+        peakRotationDegreesPerSecond: peak(magnitudes('rotationRate', ['alpha', 'beta', 'gamma'])),
+        motionSampleCount: motion.length
+      }
+    };
+  }
+
   async function savePhotoSet() {
     exports.delete('downloadMetadata');
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'S', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
-        ...capture, photoFiles: photos.map(photo => photo.filename)
-      })) };
+      const report = { release: 'T', photos: photos.map(summarizePhoto) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
         blob: new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }) });
     }
@@ -651,6 +680,79 @@
     return `camera-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}_${two(date.getHours())}-${two(date.getMinutes())}-${two(date.getSeconds())}.zip`;
   }
 
+  async function tagJpeg(blob, photo) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const jpeg = new DataView(bytes.buffer);
+    if (jpeg.getUint16(0) !== 0xffd8) throw new Error('Invalid JPEG.');
+    let start = 2, end = 2;
+    for (let at = 2; at + 4 <= bytes.length && bytes[at] === 0xff;) {
+      const marker = bytes[at + 1];
+      if (marker === 0xda || marker === 0xd9) break;
+      const next = at + 2 + jpeg.getUint16(at + 2);
+      if (next < at + 4 || next > bytes.length) break;
+      if (marker === 0xe1 && next >= at + 10 &&
+          bytes.subarray(at + 4, at + 10).join() === '69,120,105,102,0,0') {
+        start = at;
+        end = next;
+        break;
+      }
+      at = next;
+    }
+    const tiff = end > start ? bytes.subarray(start + 10, end) : new Uint8Array([73,73,42,0,0,0,0,0]);
+    const original = new DataView(tiff.buffer, tiff.byteOffset, tiff.length);
+    const little = original.getUint16(0) === 0x4949;
+    if (original.getUint16(2, little) !== 42) throw new Error('Invalid EXIF header.');
+
+    function directory(offset) {
+      if (!offset) return { entries: [], next: 0 };
+      const count = original.getUint16(offset, little);
+      const entries = Array.from({ length: count }, (_, i) => {
+        const at = offset + 2 + i * 12;
+        return { tag: original.getUint16(at, little), bytes: tiff.subarray(at, at + 12) };
+      });
+      return { entries, next: original.getUint32(offset + 2 + 12 * count, little) };
+    }
+
+    const root = directory(original.getUint32(4, little));
+    const pointer = root.entries.find(entry => entry.tag === 0x8769);
+    const exif = directory(pointer ? new DataView(pointer.bytes.buffer, pointer.bytes.byteOffset, 12).getUint32(8, little) : 0);
+    // Append replacement directories so the existing offsets and thumbnail remain valid.
+    root.entries = root.entries.filter(entry => entry.tag !== 0x8769);
+    exif.entries = exif.entries.filter(entry => entry.tag !== 0x9286);
+    const comment = new TextEncoder().encode('ASCII\0\0\0' + JSON.stringify(photo).replace(/[^\x00-\x7f]/g,
+      character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')) + '\0');
+    const rootAt = (tiff.length + 1) & ~1;
+    const exifAt = rootAt + 6 + 12 * (root.entries.length + 1);
+    const commentAt = exifAt + 6 + 12 * (exif.entries.length + 1);
+    const length = 8 + commentAt + comment.length;
+    if (length > 65535) throw new Error('EXIF segment is full.');
+    const segment = new Uint8Array(length + 2);
+    const header = new DataView(segment.buffer);
+    header.setUint16(0, 0xffe1);
+    header.setUint16(2, length);
+    segment.set([69,120,105,102,0,0], 4);
+    segment.set(tiff, 10);
+    segment.set(comment, 10 + commentAt);
+    const output = new DataView(segment.buffer, 10);
+    output.setUint32(4, rootAt, little);
+
+    function writeDirectory(offset, { entries, next }, tag, type, count, value) {
+      const entry = new DataView(new ArrayBuffer(12));
+      entry.setUint16(0, tag, little);
+      entry.setUint16(2, type, little);
+      entry.setUint32(4, count, little);
+      entry.setUint32(8, value, little);
+      const sorted = [...entries, { tag, bytes: new Uint8Array(entry.buffer) }].sort((a, b) => a.tag - b.tag);
+      output.setUint16(offset, sorted.length, little);
+      sorted.forEach(({ bytes }, i) => segment.set(bytes, 10 + offset + 2 + 12 * i));
+      output.setUint32(offset + 2 + 12 * sorted.length, next, little);
+    }
+
+    writeDirectory(rootAt, root, 0x8769, 4, 1, exifAt);
+    writeDirectory(exifAt, exif, 0x9286, 7, comment.length, commentAt);
+    return new Blob([bytes.subarray(0, start), segment, bytes.subarray(end)], { type: blob.type });
+  }
+
   byId('downloadZip').onclick = async () => {
     const button = byId('downloadZip');
     const name = zipName;
@@ -659,7 +761,25 @@
     syncButtons();
     say('Building capture ZIP…');
     try {
-      const zip = await buildZip([...exports.values()]);
+      const photos = new Map(captures.flatMap(capture => capture.photos)
+        .map(photo => [photo.filename, summarizePhoto(photo)]));
+      const files = [];
+      const untagged = [];
+      for (const file of exports.values()) {
+        const photo = photos.get(file.filename);
+        if (!photo) {
+          files.push(file);
+          continue;
+        }
+        try {
+          if (file.blob.type !== 'image/jpeg') throw new Error('EXIF export requires JPEG.');
+          files.push({ ...file, blob: await tagJpeg(file.blob, photo) });
+        } catch {
+          files.push(file);
+          untagged.push(file.filename);
+        }
+      }
+      const zip = await buildZip(files);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(zip);
       link.download = name;
@@ -669,7 +789,9 @@
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       downloadRequested = true;
       try { await persistPhotoSet(); } catch {}
-      say('Download requested. Check that the ZIP saved before clearing the photo set.');
+      say(untagged.length
+        ? 'Download requested. EXIF could not be added to ' + untagged.length + ' photo(s). Their records are in the JSON.'
+        : 'Download requested. Check that the ZIP saved before clearing the photo set.');
     } catch (error) { say(error.message); }
     finally {
       buildingZip = false;
@@ -743,7 +865,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'S', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'T', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -829,6 +951,7 @@
         exports.set(filename, { filename, blob });
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
           type: blob.type, location, samples: shotSamples });
+        captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         shotSamples = undefined;
         try { playShutterBeep(); } catch {}
         if (!captureReport.stoppedAt) say('Photos captured this run: ' + captureReport.photos.length + '. Move to frame the next shot.');
