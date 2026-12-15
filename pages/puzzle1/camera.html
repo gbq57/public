@@ -3,26 +3,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (M)</title>
+<title>Camera diagnostics (N)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
-  #preview { float: right; width: min(34vw, 180px); max-height: 22vh; }
+  .cameraBar { display: grid; grid-template-columns: minmax(0, 1fr) min(30vw, 180px); align-items: start; gap: .5rem; }
+  #preview { width: 100%; aspect-ratio: 4 / 3; max-height: 22vh; object-fit: contain; }
+  #record { min-width: 8.5rem; background: #155b98; color: white; }
+  #shutter { background: #236343; color: white; }
+  #record, #shutter { border: 1px solid transparent; border-radius: .35rem; padding: .35rem .6rem; }
+  #record:disabled, #shutter:disabled { opacity: .55; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   #photoViewport { overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
   #photoViewport.zoomed { touch-action: none; }
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (M)</h1>
-<p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
-<button id="start">Start or switch camera</button>
-<video id="preview" autoplay muted playsinline></video>
+<h1>Camera diagnostics (N)</h1>
+<div class="cameraBar">
+  <div>
+    <button id="start">Start or switch camera</button>
+    <button id="lock">Lock display to portrait</button>
+    <button id="shutter" disabled>Take photo now</button>
+    <button id="record" disabled>Auto capture</button>
+    <button id="downloadZip" disabled>Download capture ZIP</button>
+    <button id="clearPhotos" disabled>Clear photo set</button>
+  </div>
+  <video id="preview" autoplay muted playsinline></video>
+</div>
 <p id="status" role="status"></p>
-<button id="lock">Lock display to portrait</button>
-<button id="record" disabled>Auto capture</button>
-<button id="shutter" disabled>Take photo now</button>
-<button id="downloadZip" disabled>Download capture ZIP</button>
+<p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <p id="savedSettings"></p>
 <details id="options"><summary>Capture settings</summary>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
@@ -91,12 +101,15 @@
 
   function syncButtons(busy = false) {
     const recording = Boolean(session);
-    byId('start').disabled = busy || recording;
-    camera.disabled = busy || recording;
-    byId('stop').disabled = busy || recording || !track;
-    byId('controls').disabled = busy || recording || !track;
+    byId('start').disabled = busy || recording || buildingZip;
+    camera.disabled = busy || recording || buildingZip;
+    byId('stop').disabled = busy || recording || buildingZip || !track;
+    byId('controls').disabled = busy || recording || buildingZip || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || !track || typeof ImageCapture === 'undefined';
-    byId('deletePhoto').disabled = busy || recording || buildingZip || restoringCapture;
+    const editingPhotos = busy || recording || buildingZip || restoringCapture;
+    byId('deletePhoto').disabled = editingPhotos;
+    byId('clearPhotos').disabled = editingPhotos || !zipName;
+    byId('downloadZip').disabled = editingPhotos || !zipName;
     byId('shutter').disabled = byId('record').disabled || Boolean(session?.stoppedAt);
     byId('record').textContent = recording ? 'Stop capture' : 'Auto capture';
   }
@@ -111,7 +124,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (M)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (N)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -324,6 +337,7 @@
 
   const exports = new Map();
   let zipName;
+  let downloadRequested = false;
   let captures = [];
   let nextPhotoNumber = 1;
   let photoUrl;
@@ -433,30 +447,59 @@
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'M', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+      const report = { release: 'N', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
         ...capture, photoFiles: photos.map(photo => photo.filename)
       })) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
         blob: new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }) });
     }
     try {
-      await useCaptureStore('readwrite', store => zipName
-        ? store.put({ name: zipName, files: [...exports], captures, nextPhotoNumber }, 'latest')
-        : store.delete('latest'));
+      await persistPhotoSet();
       showStorage(zipName ? 'Photo set saved in this browser.' : '');
     } catch {
       showStorage('Could not update browser storage. Download the ZIP before leaving.');
     }
   }
 
+  function persistPhotoSet() {
+    return useCaptureStore('readwrite', store => zipName
+      ? store.put({ name: zipName, files: [...exports], captures, nextPhotoNumber, downloadRequested }, 'latest')
+      : store.delete('latest'));
+  }
+
+  byId('clearPhotos').onclick = async () => {
+    if (byId('clearPhotos').disabled || !zipName) return;
+    if (!downloadRequested && !confirm('This photo set has not been downloaded. Clear all photos and sensor readings?')) return;
+    syncButtons(true);
+    byId('downloadZip').disabled = true;
+    try {
+      await useCaptureStore('readwrite', store => store.delete('latest'));
+    } catch {
+      say('Could not clear the saved photo set. Your photos are still available.');
+      byId('downloadZip').disabled = false;
+      syncButtons();
+      return;
+    }
+    exports.clear();
+    captures = [];
+    nextPhotoNumber = 1;
+    zipName = null;
+    downloadRequested = false;
+    updatePhotoViewer();
+    showStorage('');
+    say('Photo set cleared.');
+    syncButtons();
+  };
+
   byId('deletePhoto').onclick = async () => {
     const filename = photoSelect.value;
-    if (session || buildingZip || !exports.has(filename) || !confirm('Delete this photo from the set?')) return;
+    if (session || buildingZip || !exports.has(filename)) return;
     const index = photoSelect.selectedIndex;
     const selected = photoSelect.options[index + 1]?.value ?? photoSelect.options[index - 1]?.value;
     syncButtons(true);
     byId('downloadZip').disabled = true;
     exports.delete(filename);
+    downloadRequested = false;
     captures = captures.map(capture => ({ ...capture, photos: capture.photos.filter(photo => photo.filename !== filename) }))
       .filter(capture => capture.photos.length);
     updatePhotoViewer(selected);
@@ -480,6 +523,7 @@
             if (number >= nextPhotoNumber) nextPhotoNumber = number + 1;
           }
         }
+        downloadRequested = last.downloadRequested === true;
         nextPhotoNumber = Math.max(nextPhotoNumber, last.nextPhotoNumber ?? 1);
         await savePhotoSet();
         byId('downloadZip').disabled = !zipName;
@@ -490,6 +534,7 @@
     } finally {
       restoringCapture = false;
       byId('deletePhoto').disabled = false;
+      byId('clearPhotos').disabled = !zipName;
       if (track && !byId('start').disabled) syncButtons();
     }
   }
@@ -571,7 +616,9 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      say('Capture ZIP ready.');
+      downloadRequested = true;
+      try { await persistPhotoSet(); } catch {}
+      say('Download requested. Check that the ZIP saved before clearing the photo set.');
     } catch (error) { say(error.message); }
     finally {
       buildingZip = false;
@@ -645,7 +692,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'M', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'N', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -749,6 +796,7 @@
     captureReport.finalCamera = cameraReport();
     if (captureReport.photos.length) {
       captures.push(captureReport);
+      downloadRequested = false;
       await savePhotoSet();
       updatePhotoViewer(captureReport.photos.at(-1).filename);
     }
