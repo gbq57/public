@@ -3,23 +3,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (K)</title>
+<title>Camera diagnostics (L)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   #preview { float: right; width: min(34vw, 180px); max-height: 22vh; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
-  #photoViewport { overflow: auto; max-height: 65vh; background: #eee; }
-  #photoImage { display: block; }
+  #photoViewport { overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
+  #photoViewport.zoomed { touch-action: none; }
+  #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (K)</h1>
+<h1>Camera diagnostics (L)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
 <p id="status" role="status"></p>
 <button id="lock">Lock display to portrait</button>
-<button id="record" disabled>Start capture</button>
+<button id="record" disabled>Auto capture</button>
 <button id="shutter" disabled>Take photo now</button>
 <button id="downloadZip" disabled>Download capture ZIP</button>
 <p id="savedSettings"></p>
@@ -39,10 +40,8 @@
 <section id="photoViewer" hidden>
   <h2>Captured photos</h2>
   <label>Photo <select id="photoSelect"></select></label>
-  <label>Zoom <select id="photoZoom">
-    <option value="fit">Fit</option><option value="1">100%</option><option value="2">200%</option><option value="4">400%</option>
-  </select></label>
-  <div id="photoViewport"><img id="photoImage" alt="Captured photo"></div>
+  <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
+  <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
 </section>
 <script>
   const byId = id => document.getElementById(id);
@@ -51,6 +50,7 @@
   const say = message => { byId('status').textContent = message; };
   let stream, track, session, beepContext;
   let manualShot = false;
+  let autoCapture = false;
   let lastShotAt = -Infinity;
   let devices = [];
   let orientation = null, heading = null, motion = null;
@@ -94,8 +94,8 @@
     byId('stop').disabled = busy || recording || !track;
     byId('controls').disabled = busy || recording || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || !track || typeof ImageCapture === 'undefined';
-    byId('shutter').disabled = busy || !session || Boolean(session.stoppedAt);
-    byId('record').textContent = recording ? 'Stop capture' : 'Start capture';
+    byId('shutter').disabled = byId('record').disabled || Boolean(session?.stoppedAt);
+    byId('record').textContent = recording ? 'Stop capture' : 'Auto capture';
   }
 
   function stopCamera() {
@@ -108,57 +108,57 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    exposureMode: 'Exposure mode', exposureTime: 'Shutter speed',
-    iso: 'ISO', exposureCompensation: 'Exposure compensation (EV)',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (K)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (L)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
-  const shutterDenominators = [1, 2, 4, 8, 15, 30, 60, 125, 250, 500, 1000, 1600, 2000, 2500, 3200];
   const compact = value => Number(value.toPrecision(3));
   const displaySetting = value => typeof value === 'number' ? compact(value) : modeLabels[value] ?? value ?? 'Unreported';
-  const shutterLabel = value => value > 0
-    ? (value >= 10000 ? compact(value / 10000) : '1/' + compact(10000 / value)) + ' s'
-    : 'Unreported';
   const focusKey = active => 'camera-focus:' + (active.getSettings().deviceId || camera.value || 'default');
+  const optionsKey = active => focusKey(active).replace('camera-focus:', 'camera-options:');
   let preferredFocus;
-  let requestedExposure = {};
-  let exposureModePreference;
-  const exposureKey = active => focusKey(active).replace('camera-focus:', 'camera-exposure:');
+  let preferredOptions = {};
 
   function showSavedSettings(active) {
     let focus = preferredFocus;
-    let exposure = { ...requestedExposure, exposureMode: exposureModePreference };
+    let options = preferredOptions;
     if (!active) {
       try {
-        const id = camera.value || localStorage.getItem('camera-last-device');
-        if (id) {
-          focus = JSON.parse(localStorage.getItem('camera-focus:' + id) ?? localStorage.getItem('camera-G-focus:' + id));
-          exposure = JSON.parse(localStorage.getItem('camera-exposure:' + id)) ?? {};
-        }
+        const id = camera.value || localStorage.getItem('camera-last-device') || 'default';
+        focus = JSON.parse(localStorage.getItem('camera-focus:' + id) ?? localStorage.getItem('camera-G-focus:' + id));
+        options = JSON.parse(localStorage.getItem('camera-options:' + id)) ?? {};
       } catch {}
     }
     const parts = [];
     if (focus?.focusMode) parts.push('Focus ' + displaySetting(focus.focusMode));
     if (focus?.focusDistance != null) parts.push('distance ' + compact(focus.focusDistance));
-    if (exposure.exposureMode) parts.push('Exposure ' + displaySetting(exposure.exposureMode));
-    if (exposure.exposureTime) parts.push(shutterLabel(exposure.exposureTime));
-    if (exposure.iso) parts.push('ISO ' + compact(exposure.iso));
+    for (const [key, value] of Object.entries(options)) {
+      if (controlLabels[key]) parts.push(controlLabels[key] + ' ' + displaySetting(value));
+    }
     byId('savedSettings').textContent = parts.length ? 'Saved preferences ? ' + parts.join(' ? ') : '';
   }
 
-  async function restoreExposure(active) {
-    requestedExposure = {};
-    exposureModePreference = undefined;
+  async function restoreOptions(active) {
+    preferredOptions = {};
     try {
       const id = active.getSettings().deviceId || camera.value || 'default';
       localStorage.setItem('camera-last-device', id);
-      const saved = JSON.parse(localStorage.getItem(exposureKey(active)));
-      if (!saved) return;
-      const { exposureMode, ...values } = saved;
-      exposureModePreference = exposureMode;
-      requestedExposure = values;
-      await applyCameraSettings(active, saved);
+      preferredOptions = JSON.parse(localStorage.getItem(optionsKey(active))) ?? {};
     } catch {}
+    const available = capabilities();
+    const supported = {};
+    for (const key of ['whiteBalanceMode', 'colorTemperature', 'zoom']) {
+      const value = preferredOptions[key];
+      const range = available[key];
+      if (Array.isArray(range) ? range.includes(value) : Number.isFinite(value) && value >= range?.min && value <= range?.max) {
+        supported[key] = value;
+      }
+    }
+    if (available.exposureMode?.includes('continuous')) {
+      try { await applyCameraSettings(active, { exposureMode: 'continuous' }); } catch {}
+    }
+    if (Object.keys(supported).length) {
+      try { await applyCameraSettings(active, supported); } catch {}
+    }
   }
 
   function describeFocus(active) {
@@ -219,37 +219,21 @@
       const range = available[key];
       const value = current[key];
       const label = document.createElement('label');
-      const shown = key === 'exposureTime' ? shutterLabel(value) : displaySetting(value);
-      label.append(title + ' (reported: ' + shown + ') ');
-      if (key === 'exposureTime' && Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
-        const input = document.createElement('select');
-        input.name = key;
-        input.add(new Option('Unspecified', ''));
-        for (const denominator of shutterDenominators) {
-          const units = 10000 / denominator;
-          if (units >= range.min && units <= range.max) {
-            input.add(new Option(denominator === 1 ? '1 s' : '1/' + denominator + ' s', String(units)));
-          }
-        }
-        input.value = requestedExposure.exposureTime ?? '';
-        input.addEventListener('change', () => applyControl(input));
-        label.append(input);
-      } else if (Array.isArray(range) && range.length) {
+      const preferred = key.startsWith('focus') ? preferredFocus?.[key] : preferredOptions[key];
+      label.append(title + ' (reported: ' + displaySetting(value) + ') ');
+      if (Array.isArray(range) && range.length) {
         const input = document.createElement('select');
         if (!range.includes(value)) input.add(new Option('Select a supported mode', ''));
         range.forEach(mode => input.add(new Option(displaySetting(mode), mode)));
-        input.value = range.includes(value) ? value : '';
+        input.value = range.includes(preferred) ? preferred : range.includes(value) ? value : '';
         input.name = key;
         input.addEventListener('change', () => applyControl(input));
         label.append(input);
       } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
         const input = document.createElement('input');
         Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
-        if (key === 'iso' || key === 'exposureTime') {
-          const selected = requestedExposure[key];
-          if (Number.isFinite(selected)) input.value = selected;
-          input.placeholder = key === 'iso' ? 'Unspecified' : 'e.g. 10';
-        } else if (Number.isFinite(value) && value >= range.min && value <= range.max) input.value = value;
+        const selected = preferred ?? value;
+        if (Number.isFinite(selected) && selected >= range.min && selected <= range.max) input.value = selected;
         input.addEventListener('change', () => applyControl(input));
         label.append(input, ' Range: ' + compact(range.min) + ' to ' + compact(range.max) +
           (range.step > 0 ? ' (step ' + compact(range.step) + ')' : ''));
@@ -260,7 +244,7 @@
       row.append(label);
       panel.append(row);
     }
-    panel.append('Setting shutter time or ISO requests manual exposure. A blank ISO leaves it unspecified. Check the saved JPEG for the settings used for each photo.');
+    panel.append('Exposure mode reported by camera: ' + displaySetting(current.exposureMode) + '.');
   }
 
   byId('start').onclick = async () => {
@@ -276,7 +260,7 @@
       [track] = stream.getVideoTracks();
       byId('preview').srcObject = stream;
       await restoreFocus(track);
-      await restoreExposure(track);
+      await restoreOptions(track);
       showSavedSettings(track);
       buildControls();
       await listCameras();
@@ -290,20 +274,11 @@
     const active = track;
     if (!active || session || byId('controls').disabled) return;
     if (!input.reportValidity()) return;
-    const exposureField = input.name === 'exposureTime' || input.name === 'iso';
-    if (!input.value && !exposureField) {
+    if (!input.value) {
       buildControls();
       return;
     }
-    const clear = input.value ? [] : [input.name];
-    const numeric = Number(input.value);
-    const requested = input.value ? { [input.name]: (input.type === 'number' || exposureField) ? numeric : input.value } : {};
-    if (exposureField && input.value) requested.exposureMode = 'manual';
-    if (exposureField && requested.exposureMode && !capabilities().exposureMode?.includes('manual')) {
-      say('The camera does not expose manual exposure.');
-      buildControls();
-      return;
-    }
+    const requested = { [input.name]: input.type === 'number' ? input.valueAsNumber : input.value };
     syncButtons(true);
     let preferenceWarning = '';
     if ('focusMode' in requested || 'focusDistance' in requested) {
@@ -320,17 +295,11 @@
       catch { preferenceWarning = ' This browser could not save the focus preference.'; }
     }
     try {
-      await applyCameraSettings(active, requested, clear);
-      if (requested.exposureMode && requested.exposureMode !== 'manual') requestedExposure = {};
-      for (const key of ['exposureTime', 'iso']) {
-        if (key in requested) requestedExposure[key] = requested[key];
-        if (clear.includes(key)) delete requestedExposure[key];
-      }
-      if (exposureField || requested.exposureMode) {
-        exposureModePreference = requested.exposureMode ?? exposureModePreference;
-        try {
-          localStorage.setItem(exposureKey(active), JSON.stringify({ ...requestedExposure, exposureMode: exposureModePreference }));
-        } catch { preferenceWarning = ' This browser could not save the exposure preference.'; }
+      await applyCameraSettings(active, requested);
+      if (!input.name.startsWith('focus')) {
+        preferredOptions[input.name] = requested[input.name];
+        try { localStorage.setItem(optionsKey(active), JSON.stringify(preferredOptions)); }
+        catch { preferenceWarning = ' This browser could not save the preference.'; }
       }
       const actual = active.getSettings();
       const unconfirmed = Object.keys(requested).filter(key => {
@@ -356,32 +325,76 @@
   const photoSelect = byId('photoSelect');
   const photoImage = byId('photoImage');
 
-  function resizePhoto() {
-    const zoom = byId('photoZoom').value;
-    photoImage.style.width = zoom === 'fit' ? 'auto' : photoImage.naturalWidth * Number(zoom) + 'px';
-    photoImage.style.maxWidth = zoom === 'fit' ? '100%' : 'none';
+  const viewport = byId('photoViewport');
+  let zoomed = false;
+  let gesture;
+
+  function fitPhoto() {
+    zoomed = false;
+    viewport.classList.remove('zoomed');
+    photoImage.style.width = 'auto';
+    photoImage.style.maxWidth = '100%';
+    photoImage.style.maxHeight = '65vh';
+    viewport.scrollTo(0, 0);
   }
 
   function showPhoto() {
+    fitPhoto();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     const photo = exports.get(photoSelect.value);
     photoUrl = photo ? URL.createObjectURL(photo.blob) : undefined;
     if (photoUrl) photoImage.src = photoUrl;
     else photoImage.removeAttribute('src');
-    byId('photoViewport').scrollTo(0, 0);
   }
 
   function updatePhotoViewer() {
     photoSelect.replaceChildren(...[...exports].filter(([, file]) => file.blob.type.startsWith('image/'))
       .map(([key, file]) => new Option(file.filename, key)));
     byId('photoViewer').hidden = !photoSelect.options.length;
-    byId('photoZoom').value = 'fit';
     showPhoto();
   }
 
   photoSelect.onchange = showPhoto;
-  photoImage.onload = resizePhoto;
-  byId('photoZoom').onchange = resizePhoto;
+  viewport.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
+      left: viewport.scrollLeft, top: viewport.scrollTop, dragged: false };
+    viewport.setPointerCapture(event.pointerId);
+  };
+  viewport.onpointermove = event => {
+    if (gesture?.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (Math.hypot(dx, dy) >= 8) gesture.dragged = true;
+    if (zoomed && gesture.dragged) viewport.scrollTo(gesture.left - dx, gesture.top - dy);
+  };
+  viewport.onpointercancel = () => { gesture = undefined; };
+  viewport.onpointerup = event => {
+    if (gesture?.id !== event.pointerId) return;
+    const { x, y, dragged } = gesture;
+    gesture = undefined;
+    const dx = event.clientX - x;
+    const dy = event.clientY - y;
+    if (!zoomed && Math.abs(dx) >= 35 && Math.abs(dx) > Math.abs(dy)) {
+      const next = photoSelect.selectedIndex + (dx < 0 ? 1 : -1);
+      if (next >= 0 && next < photoSelect.options.length) {
+        photoSelect.selectedIndex = next;
+        showPhoto();
+      }
+      return;
+    }
+    if (dragged || Math.hypot(dx, dy) >= 8 || !photoImage.naturalWidth) return;
+    if (zoomed) return fitPhoto();
+    const rect = photoImage.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+    zoomed = true;
+    viewport.classList.add('zoomed');
+    photoImage.style.maxWidth = 'none';
+    photoImage.style.maxHeight = 'none';
+    photoImage.style.width = photoImage.naturalWidth + 'px';
+    viewport.scrollTo((x - rect.left) * photoImage.naturalWidth / rect.width - viewport.clientWidth / 2,
+      (y - rect.top) * photoImage.naturalHeight / rect.height - viewport.clientHeight / 2);
+  };
   let buildingZip = false;
   let captureDb;
   let restoringCapture = true;
@@ -619,7 +632,7 @@
     say('Finishing capture...');
   }
 
-  async function startCapture() {
+  async function startCapture(automatic) {
     syncButtons(true);
     byId('downloadZip').disabled = true;
     try {
@@ -661,7 +674,7 @@
     const startedAt = now();
     const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'K', startedAt, camera: cameraReport(), preferredFocus, requestedExposure: { ...requestedExposure },
+      release: 'L', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: [],
       samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
@@ -673,12 +686,13 @@
     canvas.width = canvas.height = 48;
     const pixels = canvas.getContext('2d', { willReadFrequently: true });
     let reference, heldFrame, stableSince, motionSince, lastPreviewTime;
-    manualShot = false;
+    autoCapture = automatic;
+    manualShot = !automatic;
     session = captureReport;
     audioCapture = audioHistory.slice();
     byId('downloadZip').disabled = true;
     syncButtons();
-    say('Waiting for the camera to settle...');
+    say(automatic ? 'Waiting for the camera to settle...' : 'Preparing photo...');
 
     try {
       while (!captureReport.stoppedAt) {
@@ -707,7 +721,7 @@
             }
           } else motionSince = undefined;
         }
-        const stable = frame && !turning && !heldFrame && time - stableSince >= 500;
+        const stable = autoCapture && frame && !turning && !heldFrame && time - stableSince >= 500;
         if ((!stable && !manualShot) || time - lastShotAt < 1000) {
           await new Promise(resolve => setTimeout(resolve, 80));
           continue;
@@ -737,6 +751,7 @@
         try { playShutterBeep(); } catch {}
         if (!captureReport.stoppedAt) say('Photos captured: ' + photos.size + '. Move to frame the next shot.');
         photoBytes += blob.size;
+        if (!autoCapture) stopCapture();
         if (photoBytes >= 256 * 1024 * 1024) {
           captureReport.stopReason = 'Photo data reached the 256 MiB capture limit.';
           stopCapture();
@@ -787,14 +802,15 @@
   }
 
   byId('shutter').onclick = () => {
-    if (!session || session.stoppedAt) return;
+    if (!session) return startCapture(false);
+    if (session.stoppedAt || !autoCapture) return;
     manualShot = true;
     if (beepContext?.state === 'suspended') beepContext.resume().catch(() => {});
   };
 
   byId('record').onclick = () => {
     if (session) stopCapture();
-    else startCapture();
+    else startCapture(true);
   };
 
   function readOrientation(event) {
