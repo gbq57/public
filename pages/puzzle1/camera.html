@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (Q)</title>
+<title>Camera diagnostics (R)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -21,7 +21,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (Q)</h1>
+<h1>Camera diagnostics (R)</h1>
 <div class="cameraBar">
   <video id="preview" width="640" height="480" autoplay muted playsinline></video>
   <div class="captureButtons">
@@ -48,6 +48,7 @@
 </details>
 <p id="captureStorage" role="status"></p>
 <p id="sensorStatus" hidden></p>
+<p id="magnetometerStatus" role="status" hidden></p>
 
 <pre id="report" hidden></pre>
 <section id="photoViewer" hidden>
@@ -71,6 +72,7 @@
   let orientation = null, heading = null, motion = null;
   let sensorsEnabled = false;
   let shotSamples;
+  let magnetometer;
   let manualRequest;
   const now = () => new Date().toISOString();
   const show = (id, data) => { byId(id).textContent = JSON.stringify(data, null, 2); };
@@ -128,7 +130,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (Q)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (R)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -455,7 +457,7 @@
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'Q', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+      const report = { release: 'R', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
         ...capture, photoFiles: photos.map(photo => photo.filename)
       })) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
@@ -700,7 +702,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'Q', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'R', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -802,6 +804,7 @@
     shotSamples = undefined;
     manualRequest = undefined;
     captureReport.finalCamera = cameraReport();
+    captureReport.magnetometerStatus = byId('magnetometerStatus').textContent;
     if (captureReport.photos.length) {
       captures.push(captureReport);
       downloadRequested = false;
@@ -837,7 +840,49 @@
     } else if (event.absolute && Number.isFinite(event.alpha)) {
       heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
     }
-    if (orientation) logSensor('orientation', { ...orientation, heading });
+    if (orientation) logSensor('orientation', { ...orientation, heading, rearCamera: rearCameraDirection(event) });
+  }
+
+  function rearCameraDirection({ alpha, beta, gamma, absolute }) {
+    if (!absolute || ![alpha, beta, gamma].every(Number.isFinite)) return null;
+    const [a, b, g] = [alpha, beta, gamma].map(degrees => degrees * Math.PI / 180);
+    // Rotate device -Z into the browser's east, north, up reference frame.
+    const east = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+    const north = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+    const up = -Math.cos(b) * Math.cos(g);
+    const horizontal = Math.hypot(east, north);
+    const bearingReliable = horizontal >= Math.sin(10 * Math.PI / 180);
+    return {
+      east, north, up, bearingReliable,
+      bearingDegrees: bearingReliable ? (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 : null,
+      elevationDegrees: Math.atan2(up, horizontal) * 180 / Math.PI
+    };
+  }
+
+  function startMagnetometer() {
+    const status = byId('magnetometerStatus');
+    status.hidden = false;
+    if (typeof window.Magnetometer !== 'function') {
+      status.textContent = 'Magnetometer unavailable in this browser.';
+      return;
+    }
+    try {
+      magnetometer = new window.Magnetometer({ frequency: 30, referenceFrame: 'device' });
+      magnetometer.addEventListener('reading', () => {
+        const { x, y, z, timestamp } = magnetometer;
+        if (![x, y, z].every(Number.isFinite)) return;
+        status.textContent = 'Magnetometer readings available.';
+        logSensor('magnetometer', { x, y, z, units: 'microtesla',
+          sampledAt: Number.isFinite(timestamp) ? new Date(performance.timeOrigin + timestamp).toISOString() : now() });
+      });
+      magnetometer.addEventListener('error', event => {
+        status.textContent = 'Magnetometer unavailable. ' + event.error.message;
+      });
+      status.textContent = 'Waiting for magnetometer readings.';
+      magnetometer.start();
+    } catch (error) {
+      status.textContent = 'Magnetometer unavailable. ' + error.message;
+    }
   }
 
   function logSensor(kind, sample) {
@@ -859,6 +904,7 @@
   async function enableSensors() {
     if (sensorsEnabled) return;
     sensorsEnabled = true;
+    startMagnetometer();
     const requests = [
       [window.DeviceOrientationEvent, [['deviceorientation', readOrientation], ['deviceorientationabsolute', readOrientation]]],
       [window.DeviceMotionEvent, [['devicemotion', readMotion]]]
