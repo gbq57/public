@@ -3,33 +3,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (N)</title>
+<title>Camera diagnostics (O)</title>
 <style>
-  body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
+  body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
-  .cameraBar { display: grid; grid-template-columns: minmax(0, 1fr) min(30vw, 180px); align-items: start; gap: .5rem; }
-  #preview { width: 100%; aspect-ratio: 4 / 3; max-height: 22vh; object-fit: contain; }
-  #record { min-width: 8.5rem; background: #155b98; color: white; }
+  .cameraBar { display: grid; grid-template-columns: minmax(0, 640px) minmax(6.25rem, 9rem); align-items: center; gap: .5rem; }
+  .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+  #preview { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #eee; }
+  #record { background: #155b98; color: white; }
   #shutter { background: #236343; color: white; }
-  #record, #shutter { border: 1px solid transparent; border-radius: .35rem; padding: .35rem .6rem; }
-  #record:disabled, #shutter:disabled { opacity: .55; }
+  #deletePhoto, #clearPhotos { background: #a32626; color: white; }
+  #record, #shutter, #deletePhoto, #clearPhotos { border: 1px solid transparent; border-radius: .35rem; padding: .35rem .6rem; }
+  #record:disabled, #shutter:disabled, #deletePhoto:disabled, #clearPhotos:disabled { opacity: .55; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   #photoViewport { overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
   #photoViewport.zoomed { touch-action: none; }
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (N)</h1>
+<h1>Camera diagnostics (O)</h1>
 <div class="cameraBar">
-  <div>
-    <button id="start">Start or switch camera</button>
-    <button id="lock">Lock display to portrait</button>
+  <video id="preview" width="640" height="480" autoplay muted playsinline></video>
+  <div class="captureButtons">
     <button id="shutter" disabled>Take photo now</button>
     <button id="record" disabled>Auto capture</button>
-    <button id="downloadZip" disabled>Download capture ZIP</button>
-    <button id="clearPhotos" disabled>Clear photo set</button>
   </div>
-  <video id="preview" autoplay muted playsinline></video>
+</div>
+<div>
+  <button id="start">Start or switch camera</button>
+  <button id="lock">Lock display to portrait</button>
+  <button id="downloadZip" disabled>Download capture ZIP</button>
 </div>
 <p id="status" role="status"></p>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
@@ -50,7 +53,8 @@
 <section id="photoViewer" hidden>
   <h2>Captured photos</h2>
   <label>Photo <select id="photoSelect"></select></label>
-  <button id="deletePhoto">Delete selected photo</button>
+  <button id="deletePhoto">Delete photo</button>
+  <button id="clearPhotos" disabled>Delete all photos</button>
   <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
   <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
 </section>
@@ -124,7 +128,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (N)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (O)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -271,7 +275,11 @@
     try {
       if (!media?.getUserMedia) throw new Error('Camera access requires a supported browser and a secure page.');
       stream = await media.getUserMedia({
-        audio: false, video: selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } }
+        audio: false,
+        video: {
+          width: { ideal: 640 }, height: { ideal: 480 },
+          ...(selected ? { deviceId: { exact: selected } } : { facingMode: { ideal: 'environment' } })
+        }
       });
       [track] = stream.getVideoTracks();
       byId('preview').srcObject = stream;
@@ -447,7 +455,7 @@
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'N', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+      const report = { release: 'O', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
         ...capture, photoFiles: photos.map(photo => photo.filename)
       })) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
@@ -692,7 +700,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'N', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'O', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
