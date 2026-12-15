@@ -3,13 +3,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (O)</title>
+<title>Camera diagnostics (P)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   .cameraBar { display: grid; grid-template-columns: minmax(0, 640px) minmax(6.25rem, 9rem); align-items: center; gap: .5rem; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
-  #preview { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #eee; }
+  #preview { display: block; width: 100%; height: auto; aspect-ratio: auto 4 / 3; object-fit: contain; background: #eee; }
   #record { background: #155b98; color: white; }
   #shutter { background: #236343; color: white; }
   #deletePhoto, #clearPhotos { background: #a32626; color: white; }
@@ -21,7 +21,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (O)</h1>
+<h1>Camera diagnostics (P)</h1>
 <div class="cameraBar">
   <video id="preview" width="640" height="480" autoplay muted playsinline></video>
   <div class="captureButtons">
@@ -128,7 +128,7 @@
 
   const controlLabels = {
     focusMode: 'Focus mode', focusDistance: 'Focus distance',
-    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (O)', zoom: 'Zoom'
+    whiteBalanceMode: 'White balance mode', colorTemperature: 'Colour temperature (P)', zoom: 'Zoom'
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const compact = value => Number(value.toPrecision(3));
@@ -455,7 +455,7 @@
     const photos = captures.flatMap(capture => capture.photos);
     zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
     if (zipName) {
-      const report = { release: 'O', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
+      const report = { release: 'P', photos, captures: captures.map(({ photos, samples, audio, audioError, ...capture }) => ({
         ...capture, photoFiles: photos.map(photo => photo.filename)
       })) };
       exports.set('downloadMetadata', { filename: 'camera-session.json',
@@ -700,7 +700,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'O', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'P', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
