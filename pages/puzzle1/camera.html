@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (G)</title>
+<title>Camera diagnostics (H)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (G)</h1>
+<h1>Camera diagnostics (H)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
@@ -21,6 +21,7 @@
 <button id="stop" disabled>Stop camera</button>
 <fieldset id="controls" disabled>
   <legend>Camera controls</legend>
+  <p id="focusStatus" role="status"></p>
   <div id="settings"></div>
   <button id="apply">Apply settings</button>
 </fieldset>
@@ -29,6 +30,7 @@
 <button id="record" disabled>Start capture</button>
 <button id="shutter" disabled>Take photo now</button>
 <button id="downloadZip" disabled>Download capture ZIP</button>
+<p id="captureStorage" role="status"></p>
 <button id="sensors">Enable microphone and sensors</button>
 <p id="audioStatus" role="status"></p>
 <p id="sensorStatus" hidden></p>
@@ -84,7 +86,7 @@
     byId('stop').disabled = busy || recording || !track;
     byId('apply').disabled = recording;
     byId('controls').disabled = busy || recording || !track;
-    byId('record').disabled = busy || buildingZip || !track || typeof ImageCapture === 'undefined';
+    byId('record').disabled = busy || buildingZip || restoringCapture || !track || typeof ImageCapture === 'undefined';
     byId('shutter').disabled = busy || !session || Boolean(session.stoppedAt);
     byId('record').textContent = recording ? 'Stop capture' : 'Start capture';
   }
@@ -105,17 +107,52 @@
   };
   const modeLabels = { continuous: 'Automatic (continuous)', 'single-shot': 'Automatic (single shot)', manual: 'Manual', none: 'None' };
   const displaySetting = value => modeLabels[value] ?? value ?? 'Unreported';
-  const focusKey = active => 'camera-G-focus:' + active.getSettings().deviceId;
+  const focusKey = active => 'camera-focus:' + (active.getSettings().deviceId || camera.value || 'default');
+  let preferredFocus;
+
+  function describeFocus(active) {
+    const current = active.getSettings();
+    const mode = displaySetting(current.focusMode);
+    const preferred = preferredFocus;
+    const status = byId('focusStatus');
+    status.textContent = 'Active focus: ' + mode + '.';
+    if (!preferred) return;
+    status.textContent += ' Preferred: ' + displaySetting(preferred.focusMode) +
+      (preferred.focusDistance == null ? '' : ', distance ' + preferred.focusDistance) + '.';
+    if (current.focusMode !== preferred.focusMode ||
+        (preferred.focusDistance != null && (!Number.isFinite(current.focusDistance) ||
+          Math.abs(current.focusDistance - preferred.focusDistance) > 0.00001))) {
+      status.textContent += ' The camera has not confirmed the preferred setting.';
+    }
+  }
+
+  async function applyCameraSettings(active, requested) {
+    const { advanced = [], ...original } = active.getConstraints();
+    const replaced = new Set(Object.keys(requested));
+    if (requested.focusMode && requested.focusMode !== 'manual') replaced.add('focusDistance');
+    for (const key of replaced) delete original[key];
+    const remaining = advanced.map(group => Object.fromEntries(
+      Object.entries(group).filter(([key]) => !replaced.has(key))))
+      .filter(group => Object.keys(group).length);
+    const exact = Object.fromEntries(Object.entries(requested).map(([key, value]) => [key, { exact: value }]));
+    try {
+      await active.applyConstraints({ ...original, advanced: remaining, ...exact });
+    } catch {
+      // Some devices only accept camera controls in an advanced constraint set.
+      await active.applyConstraints({ ...original, advanced: [...remaining, requested] });
+    }
+  }
 
   async function restoreFocus(active) {
+    preferredFocus = undefined;
     try {
-      const saved = JSON.parse(localStorage.getItem(focusKey(active)));
-      if (saved && active.getCapabilities?.().focusMode?.includes(saved.focusMode)) {
-        await active.applyConstraints({ advanced: [saved] });
-      }
-    } catch {
-      // Controls still show the current camera values if persistence is unavailable.
+      preferredFocus = JSON.parse(localStorage.getItem(focusKey(active)) ??
+        localStorage.getItem('camera-G-focus:' + active.getSettings().deviceId));
+    } catch {}
+    if (preferredFocus && active.getCapabilities?.().focusMode?.includes(preferredFocus.focusMode)) {
+      try { await applyCameraSettings(active, preferredFocus); } catch {}
     }
+    describeFocus(active);
   }
 
   function buildControls() {
@@ -184,8 +221,22 @@
     }
     if (!Object.keys(requested).length) return say('Change a camera setting first.');
     syncButtons(true);
+    let preferenceWarning = '';
+    if ('focusMode' in requested || 'focusDistance' in requested) {
+      const current = active.getSettings();
+      const focusMode = requested.focusMode ?? (requested.focusDistance != null ? 'manual' : current.focusMode);
+      requested.focusMode = focusMode;
+      if (focusMode !== 'manual') delete requested.focusDistance;
+      if (focusMode === 'manual' && requested.focusDistance == null && preferredFocus?.focusDistance != null) {
+        requested.focusDistance = preferredFocus.focusDistance;
+      }
+      preferredFocus = { focusMode };
+      if (requested.focusDistance != null) preferredFocus.focusDistance = requested.focusDistance;
+      try { localStorage.setItem(focusKey(active), JSON.stringify(preferredFocus)); }
+      catch { preferenceWarning = ' This browser could not save the focus preference.'; }
+    }
     try {
-      await active.applyConstraints({ advanced: [requested] });
+      await applyCameraSettings(active, requested);
       const actual = active.getSettings();
       const unconfirmed = Object.keys(requested).filter(key => {
         const value = requested[key];
@@ -193,15 +244,10 @@
           ? !Number.isFinite(actual[key]) || Math.abs(actual[key] - value) > 0.00001
           : actual[key] !== value;
       });
-      if (('focusMode' in requested || 'focusDistance' in requested) && actual.focusMode &&
-          !unconfirmed.some(key => key === 'focusMode' || key === 'focusDistance')) {
-        const saved = { focusMode: actual.focusMode };
-        if (actual.focusMode === 'manual' && actual.focusDistance > 0) saved.focusDistance = actual.focusDistance;
-        try { localStorage.setItem(focusKey(active), JSON.stringify(saved)); } catch {}
-      }
-      say(unconfirmed.length ? 'Camera reported different values for: ' + unconfirmed.map(key => controlLabels[key]).join(', ') : 'Camera confirmed the requested settings.');
-    } catch (error) { say(error.message); }
+      say((unconfirmed.length ? 'Camera reported different values for: ' + unconfirmed.map(key => controlLabels[key]).join(', ') + '.' : 'Camera confirmed the requested settings.') + preferenceWarning);
+    } catch (error) { say(error.message + preferenceWarning); }
     finally {
+      describeFocus(active);
       buildControls();
       report();
       syncButtons();
@@ -211,6 +257,48 @@
   const exports = new Map();
   let zipName;
   let buildingZip = false;
+  let captureDb;
+  let restoringCapture = true;
+
+  function openCaptureDb() {
+    return captureDb ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open('camera-diagnostics', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('captures');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async function useCaptureStore(mode, operation) {
+    const db = await openCaptureDb();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('captures', mode);
+      const request = operation(transaction.objectStore('captures'));
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error ?? new Error('Capture storage was interrupted.'));
+    });
+  }
+
+  function showStorage(message) {
+    byId('captureStorage').textContent = message;
+  }
+
+  async function restoreLastCapture() {
+    try {
+      const last = await useCaptureStore('readonly', store => store.get('latest'));
+      if (last) {
+        zipName = last.name;
+        for (const [key, file] of last.files) exports.set(key, file);
+        byId('downloadZip').disabled = false;
+        showStorage('Previous capture is available to download.');
+      }
+    } catch {
+      showStorage('Persistent capture storage is unavailable.');
+    } finally {
+      restoringCapture = false;
+      if (track && !byId('start').disabled) syncButtons();
+    }
+  }
 
   const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
     let value = index;
@@ -407,6 +495,7 @@
 
   async function startCapture() {
     syncButtons(true);
+    byId('downloadZip').disabled = true;
     try {
       beepContext ??= new AudioContext();
       beepContext.resume().catch(() => {});
@@ -430,13 +519,22 @@
     } catch (error) {
       say(error.message);
       syncButtons();
+      byId('downloadZip').disabled = !zipName;
       return;
     }
 
+    try {
+      await useCaptureStore('readwrite', store => store.delete('latest'));
+      showStorage('');
+    } catch {
+      showStorage('Could not clear the saved capture. Browser storage may be unavailable.');
+    }
+    exports.clear();
+    zipName = null;
     const startedAt = now();
     const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'G', startedAt, camera: cameraReport(),
+      release: 'H', startedAt, camera: cameraReport(), preferredFocus,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: [],
       samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
@@ -538,7 +636,6 @@
     } catch (error) {
       captureReport.audioError = error.message;
     } finally {
-      session = null;
       audioCapture = null;
       delete captureReport.sensorEndMs;
       captureReport.finalCamera = cameraReport();
@@ -547,6 +644,13 @@
       exports.set('downloadMetadata', { filename: 'camera-session.json',
         blob: new Blob([JSON.stringify(captureReport, null, 2)], { type: 'application/json' }) });
       zipName = zipFilename(startedAt);
+      try {
+        await useCaptureStore('readwrite', store => store.put({ name: zipName, files: [...exports] }, 'latest'));
+        showStorage('Capture saved in this browser until you start another.');
+      } catch {
+        showStorage('Could not save this capture across reloads. Download the ZIP before leaving.');
+      }
+      session = null;
       byId('downloadZip').disabled = false;
       syncButtons();
       const detail = captureReport.captureError || captureReport.stopReason || 'Capture ZIP ready.';
@@ -616,6 +720,7 @@
 
   report();
   listCameras().then(report).catch(() => {});
+  restoreLastCapture();
   byId('lock').onclick = async () => {
     try {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
