@@ -3,41 +3,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (D)</title>
+<title>Camera diagnostics (E)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   video, img { display: block; max-width: 100%; max-height: 55vh; }
+  #preview { float: right; width: min(34vw, 180px); max-height: 22vh; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (D)</h1>
+<h1>Camera diagnostics (E)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
+<video id="preview" autoplay muted playsinline></video>
+<p id="status" role="status"></p>
+<details id="options"><summary>Capture settings</summary>
 <label>Camera <select id="camera"><option value="">Prefer rear camera</option></select></label>
 <button id="stop" disabled>Stop camera</button>
-<p id="status" role="status"></p>
-<video id="preview" autoplay muted playsinline></video>
+<label>Resolution <select id="size"></select></label>
+<label>Frame rate (fps) <input id="fps" type="number" min="1" max="60" value="10" required></label>
+<label>Bitrate (Mb/s) <input id="bitrate" type="number" min="1" max="100" value="8" required></label>
+<label>Orientation if sensors are unavailable <select id="orientationFallback"><option value="landscape">Landscape</option><option value="portrait">Portrait</option></select></label>
 <fieldset id="controls" disabled>
   <legend>Camera controls</legend>
   <div id="settings"></div>
   <button id="apply">Apply settings</button>
-  <button id="photo">Take photo and start recording</button>
-  <button id="record">Start recording</button>
 </fieldset>
-<img id="still" alt="Captured photo" hidden>
+</details>
+<button id="lock">Lock display to portrait</button>
+<button id="record" disabled>Start recording</button>
 <video id="playback" controls playsinline hidden></video>
 <button id="downloadZip" disabled>Download capture ZIP</button>
 <button id="sensors">Enable microphone and sensors</button>
 <p id="audioStatus" role="status"></p>
-<p id="sensorStatus" role="status"></p>
+<p id="sensorStatus" hidden></p>
 <p>Starting the camera also enables audio and sensors when permission is granted. The ZIP contains a separate audio file.</p>
-<h2>Live sensor readings</h2>
-<pre id="live"></pre>
-<h2>Readings at last photo</h2>
-<pre id="snapshot">No photo taken.</pre>
-<h2>Camera report</h2>
-<pre id="report"></pre>
+<pre id="report" hidden></pre>
 <script>
   const byId = id => document.getElementById(id);
   const media = navigator.mediaDevices;
@@ -85,10 +86,10 @@
     byId('start').disabled = busy || recording;
     camera.disabled = busy || recording;
     byId('stop').disabled = busy || recording || !track;
-    byId('photo').disabled = recording || typeof MediaRecorder === 'undefined';
     byId('apply').disabled = recording;
     byId('controls').disabled = busy || !track;
-    byId('record').disabled = typeof MediaRecorder === 'undefined';
+    byId('record').disabled = busy || !track || typeof MediaRecorder === 'undefined';
+    for (const id of ['size', 'fps', 'bitrate', 'orientationFallback']) byId(id).disabled = busy || recording;
     byId('record').textContent = recording ? 'Stop recording' : 'Start recording';
   }
 
@@ -144,6 +145,7 @@
       orientationAtCameraStart = chooseOrientation();
       byId('preview').srcObject = stream;
       buildControls();
+      updateSizes();
       await listCameras();
       say('Camera ready. Try the available controls and compare the active settings below.');
     } catch (error) { say(error.message); }
@@ -279,15 +281,13 @@
         return { landscape: x > y, source: 'gravity', gravity };
       }
     }
-    const screenType = screen.orientation?.type;
-    return { landscape: screenType ? screenType.startsWith('landscape') : matchMedia('(orientation: landscape)').matches,
-      source: 'screen', screenType };
+    return { landscape: byId('orientationFallback').value === 'landscape', source: 'manual fallback', screenType: screen.orientation?.type };
   }
 
   async function setVideoResolution(target) {
     const original = track.getConstraints();
     const constraints = { ...original, width: { exact: target.width },
-      height: { exact: target.height }, frameRate: { ideal: 30, max: 30 } };
+      height: { exact: target.height }, frameRate: { ideal: target.frameRate, max: target.frameRate } };
     try {
       await track.applyConstraints(constraints);
       return null;
@@ -297,51 +297,6 @@
         width: { ideal: target.width }, height: { ideal: target.height } });
       return error.constraint || error.message;
     }
-  }
-
-  async function takeStill(preferMaximum = false) {
-    const video = byId('preview');
-    const readings = { capturedAt: now(), ...sensorReadings(), cameraSettings: track.getSettings() };
-    if (preferMaximum && typeof ImageCapture !== 'undefined') {
-      try {
-        const capture = new ImageCapture(track);
-        const limits = await capture.getPhotoCapabilities();
-        readings.photoCapabilities = limits;
-        const width = limits.imageWidth?.max;
-        const height = limits.imageHeight?.max;
-        if (!width || !height) throw new Error('The browser did not report still-photo size limits.');
-        const portrait = height > width;
-        const longSide = portrait ? height : width;
-        const shortSide = portrait ? width : height;
-        const unit = Math.floor(Math.min(longSide / 4, shortSide / 3));
-        const requested = {
-          imageWidth: unit * (portrait ? 3 : 4),
-          imageHeight: unit * (portrait ? 4 : 3)
-        };
-        readings.requestedPhotoSize = requested;
-        const blob = await capture.takePhoto(requested);
-        readings.method = 'ImageCapture';
-        return { blob, readings };
-      } catch (error) { readings.stillCaptureError = error.message; }
-    }
-    if (video.readyState < 2) throw new Error('Wait for the camera preview.');
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-    if (!blob) throw new Error('Could not capture a photo.');
-    readings.method = 'Video frame';
-    return { blob, readings };
-  }
-
-  async function saveStill(id, still, name) {
-    const bitmap = await createImageBitmap(still.blob);
-    Object.assign(still.readings, { width: bitmap.width, height: bitmap.height });
-    bitmap.close();
-    attachBlob('still', still.blob);
-    const extension = still.blob.type === 'image/png' ? '.png' : '.jpg';
-    attachBlob(id, still.blob, name + extension);
   }
 
   let audioInput;
@@ -424,16 +379,23 @@
     syncButtons(true);
     const inputs = enableInputs();
     try {
+      if (!byId('fps').reportValidity() || !byId('bitrate').reportValidity()) { byId('options').open = true; syncButtons(); return; }
       if (byId('preview').readyState < 2) throw new Error('Wait for the camera preview.');
       const currentOrientation = chooseOrientation();
       const captureOrientation = orientationAtCameraStart?.source === 'gravity'
         ? orientationAtCameraStart : currentOrientation.source === 'gravity'
-          ? currentOrientation : orientationAtCameraStart ?? currentOrientation;
-      const videoTarget = captureOrientation.landscape
-        ? { width: 1920, height: 1440, frameRate: 30 }
-        : { width: 1440, height: 1920, frameRate: 30 };
+          ? currentOrientation : currentOrientation;
+      const [wide, tall] = byId('size').value.split('x').map(Number);
+      const frameRate = byId('fps').valueAsNumber;
+      const videoBitsPerSecond = byId('bitrate').valueAsNumber * 1000000;
+      const videoTarget = {
+        width: captureOrientation.landscape ? wide : tall,
+        height: captureOrientation.landscape ? tall : wide,
+        frameRate
+      };
       const resolutionFallback = await setVideoResolution(videoTarget);
-      const captureReport = { requestedVideo: videoTarget, captureOrientation, resolutionFallback, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
+      const captureReport = { requestedVideo: videoTarget, videoBitsPerSecond, captureOrientation,
+        resolutionFallback, camera: cameraReport(), sensorStatus: byId('sensorStatus').textContent, samples: [] };
       await inputs;
       if (audioInput) {
         const until = performance.now() + 3000;
@@ -444,44 +406,37 @@
       }
       const videoStream = new MediaStream([track]);
       // Level 5.0 accommodates the frame size of 1920 × 1440.
-      const h264Type = 'video/mp4;codecs=avc1.420032';
+      const h264Type = 'video/mp4;codecs=avc1.4200' + (wide * tall > 1920 * 1440 || frameRate > 30 ? '33' : '32');
       captureReport.requestedVideoType = h264Type;
       captureReport.h264ReportedSupported = MediaRecorder.isTypeSupported(h264Type);
       let capture;
       if (captureReport.h264ReportedSupported) {
-        try { capture = new MediaRecorder(videoStream, { mimeType: h264Type }); }
+        try { capture = new MediaRecorder(videoStream, { mimeType: h264Type, videoBitsPerSecond }); }
         catch (error) { captureReport.h264FallbackReason = error.message; }
       } else {
         captureReport.h264FallbackReason = 'Browser did not report support for the requested H.264 profile.';
       }
-      capture ??= new MediaRecorder(videoStream);
+      capture ??= new MediaRecorder(videoStream, { videoBitsPerSecond });
       const chunks = [];
       capture.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       capture.onerror = event => {
         captureReport.recordingError = event.error?.message || 'Video recording failed.';
         say(captureReport.recordingError);
       };
-      let initialPhoto;
       capture.onstop = async () => {
         syncButtons(true);
+        say('Stopped. Saving capture?');
         captureReport.stoppedAt = now();
         try {
           const type = capture.mimeType || chunks[0]?.type || '';
           const blob = new Blob(chunks, { type });
-          captureReport.video = { type, bytes: blob.size };
+          captureReport.video = { type, bytes: blob.size, recorderBitrate: capture.videoBitsPerSecond };
           if (blob.size) {
             attachBlob('playback', blob);
             attachBlob('downloadVideo', blob, 'camera-video' + (type.includes('mp4') ? '.mp4' : type.includes('webm') ? '.webm' : ''));
           }
-          await initialPhoto;
-          const final = await takeStill(true);
-          captureReport.sensorEndMs = Date.now() + 1000;
-          await saveStill('downloadFinal', final, 'camera-final');
-          captureReport.finalPhoto = final.readings;
-          show('snapshot', final.readings);
         } catch (error) {
-          captureReport.finalPhotoError = error.message;
-          say(error.message);
+          captureReport.exportError = error.message;
         } finally {
           const tailEnd = captureReport.sensorEndMs ?? Date.now() + 1000;
           captureReport.sensorEndMs = tailEnd;
@@ -496,7 +451,7 @@
           if (!captureReport.audio) captureReport.audioError = audioError || 'No microphone samples received.';
           audioCapture = null;
           delete captureReport.captureStartMs;
-          say(captureReport.finalPhotoError ? 'Capture saved with a final-photo error. See ZIP report.' : 'Capture ready. Download the ZIP.');
+          say(captureReport.recordingError || captureReport.exportError || !captureReport.video?.bytes ? 'Recording incomplete. See ZIP report.' : 'Stopped. Capture ready.');
           session = null;
           delete captureReport.sensorEndMs;
           captureReport.finalCamera = cameraReport();
@@ -508,22 +463,18 @@
 
         }
       };
-      captureReport.release = 'D';
+      captureReport.release = 'E';
       captureReport.captureStartMs = Date.now();
       captureReport.captureStartedAt = new Date(captureReport.captureStartMs).toISOString();
       captureReport.samples = recentSamples.filter(sample => Date.parse(sample.sampledAt) >= captureReport.captureStartMs - 1000);
       session = captureReport;
       audioCapture = audioHistory.slice();
-      const startingStill = await takeStill(true).catch(error => {
-        captureReport.initialPhotoError = error.message;
-        return null;
-      });
       captureReport.camera = cameraReport();
       try { capture.start(1000); }
       catch (error) {
         if (!capture.mimeType.includes('avc1')) throw error;
         captureReport.h264FallbackReason = error.message;
-        const fallback = new MediaRecorder(videoStream);
+        const fallback = new MediaRecorder(videoStream, { videoBitsPerSecond });
         fallback.ondataavailable = capture.ondataavailable;
         fallback.onerror = capture.onerror;
         fallback.onstop = capture.onstop;
@@ -535,13 +486,7 @@
       byId('downloadZip').disabled = true;
       recorder = capture;
       captureReport.startedAt = now();
-      initialPhoto = Promise.resolve(startingStill).then(async still => {
-        if (!still) return;
-        await saveStill('downloadPhoto', still, 'camera-start');
-        captureReport.initialPhoto = still.readings;
-        show('snapshot', still.readings);
-      }).catch(error => { captureReport.initialPhotoError = error.message; });
-      say('Recording silent video. Microphone audio is saved separately.');
+      say('Recording');
       syncButtons();
     } catch (error) {
       session = null;
@@ -551,23 +496,14 @@
     }
   }
 
-  byId('photo').onclick = startRecording;
   byId('record').onclick = () => {
     if (recorder?.state === 'recording') {
       syncButtons(true);
+      session.sensorEndMs = Date.now() + 1000;
+      say('Stopped. Saving capture?');
       recorder.stop();
     } else startRecording();
   };
-
-  function sensorReadings() {
-    return {
-      screenOrientation: screen.orientation?.type ?? null,
-      screenRotationDegrees: screen.orientation?.angle ?? window.orientation ?? null,
-      deviceOrientation: orientation,
-      compassHeading: heading,
-      latestMotion: motion
-    };
-  }
 
   function readOrientation(event) {
     if ([event.alpha, event.beta, event.gamma].some(Number.isFinite)) {
@@ -620,6 +556,29 @@
 
   report();
   listCameras().then(report).catch(() => {});
-  show('live', sensorReadings());
-  setInterval(() => show('live', sensorReadings()), 500);
+  updateSizes();
+
+  function updateSizes() {
+    const input = byId('size');
+    const previous = input.value || '1920x1440';
+    const limits = capabilities();
+    const wide = Math.max(limits.width?.max || 4096, limits.height?.max || 2448);
+    const tall = Math.min(limits.width?.max || 4096, limits.height?.max || 2448);
+    const unit = Math.floor(Math.min(wide / 4, tall / 3));
+    const sizes = [[640,480],[960,720],[1280,960],[1600,1200],[1920,1440],
+      [2560,1920],[3264,2448],[unit * 4, unit * 3],[wide,tall]];
+    const available = sizes.filter(([w,h]) => w <= wide && h <= tall);
+    input.replaceChildren(...[...new Set(available.map(([w,h]) => w + 'x' + h))]
+      .map(value => new Option(value.replace('x', ' ? '), value)));
+    if (!input.options.length) input.add(new Option(wide + ' ? ' + tall, wide + 'x' + tall));
+    if ([...input.options].some(option => option.value === previous)) input.value = previous;
+  }
+
+  byId('lock').onclick = async () => {
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      await screen.orientation.lock('portrait');
+      say('Display locked to portrait.');
+    } catch (error) { say('Portrait lock unavailable: ' + error.message); }
+  };
 </script>
