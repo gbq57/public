@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (H)</title>
+<title>Camera diagnostics (I)</title>
 <style>
   body { font: 1rem system-ui; max-width: 48rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,7 +11,7 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (H)</h1>
+<h1>Camera diagnostics (I)</h1>
 <p>Open on HTTPS or localhost. Captures and sensor readings stay in this browser.</p>
 <button id="start">Start or switch camera</button>
 <video id="preview" autoplay muted playsinline></video>
@@ -23,7 +23,6 @@
   <legend>Camera controls</legend>
   <p id="focusStatus" role="status"></p>
   <div id="settings"></div>
-  <button id="apply">Apply settings</button>
 </fieldset>
 </details>
 <button id="lock">Lock display to portrait</button>
@@ -84,7 +83,6 @@
     byId('start').disabled = busy || recording;
     camera.disabled = busy || recording;
     byId('stop').disabled = busy || recording || !track;
-    byId('apply').disabled = recording;
     byId('controls').disabled = busy || recording || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || !track || typeof ImageCapture === 'undefined';
     byId('shutter').disabled = busy || !session || Boolean(session.stoppedAt);
@@ -171,13 +169,13 @@
         range.forEach(mode => input.add(new Option(displaySetting(mode), mode)));
         input.value = range.includes(value) ? value : '';
         input.name = key;
-        input.dataset.initial = input.value;
+        input.addEventListener('change', () => applyControl(input));
         label.append(input);
       } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
         const input = document.createElement('input');
         Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
         if (Number.isFinite(value) && value >= range.min && value <= range.max) input.value = value;
-        input.dataset.initial = input.value;
+        input.addEventListener('change', () => applyControl(input));
         label.append(input, ' Range: ' + range.min + ' to ' + range.max +
           (range.step > 0 ? ' (step ' + Number(range.step.toPrecision(4)) + ')' : ''));
       } else {
@@ -211,15 +209,15 @@
   };
   byId('stop').onclick = () => { stopCamera(); say('Camera stopped.'); };
 
-  byId('apply').onclick = async () => {
+  async function applyControl(input) {
     const active = track;
-    const requested = {};
-    for (const input of byId('settings').querySelectorAll('input, select')) {
-      if (!input.value || input.value === input.dataset.initial) continue;
-      if (!input.reportValidity()) return;
-      requested[input.name] = input.type === 'number' ? input.valueAsNumber : input.value;
+    if (!active || session || byId('controls').disabled) return;
+    if (!input.reportValidity()) return;
+    if (!input.value) {
+      buildControls();
+      return;
     }
-    if (!Object.keys(requested).length) return say('Change a camera setting first.');
+    const requested = { [input.name]: input.type === 'number' ? input.valueAsNumber : input.value };
     syncButtons(true);
     let preferenceWarning = '';
     if ('focusMode' in requested || 'focusDistance' in requested) {
@@ -252,7 +250,7 @@
       report();
       syncButtons();
     }
-  };
+  }
 
   const exports = new Map();
   let zipName;
@@ -534,7 +532,7 @@
     const startedAt = now();
     const leadStart = Date.parse(startedAt) - 1000;
     const captureReport = {
-      release: 'H', startedAt, camera: cameraReport(), preferredFocus,
+      release: 'I', startedAt, camera: cameraReport(), preferredFocus,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: [],
       samples: recentSamples.filter(sample => Date.parse(sample.sampledAt) >= leadStart)
