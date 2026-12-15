@@ -3,11 +3,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (T)</title>
+<title>Camera diagnostics (U)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   .cameraBar { display: grid; grid-template-columns: minmax(0, 640px) minmax(6.25rem, 9rem); align-items: center; gap: .5rem; }
+  #northView { display: block; width: min(100%, 160px); margin: .25rem auto; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   #preview { display: block; width: 100%; height: auto; aspect-ratio: auto 4 / 3; object-fit: contain; background: #eee; }
   #record { background: #155b98; color: white; }
@@ -21,9 +22,12 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (T)</h1>
+<h1>Camera diagnostics (U)</h1>
 <div class="cameraBar">
-  <video id="preview" width="640" height="480" autoplay muted playsinline></video>
+  <div>
+    <video id="preview" width="640" height="480" autoplay muted playsinline></video>
+    <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
+  </div>
   <div class="captureButtons">
     <button id="shutter" disabled>Take photo now</button>
     <button id="record" disabled>Auto capture</button>
@@ -157,6 +161,7 @@
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
+    drawNorth();
     report();
     syncButtons();
   }
@@ -380,6 +385,38 @@
   }
 
   const exports = new Map();
+  let photoDirectory;
+  function openPhotoDirectory() {
+    return photoDirectory ??= navigator.storage.getDirectory()
+      .then(root => root.getDirectoryHandle('camera-diagnostics-photos', { create: true }));
+  }
+
+  async function writePhoto(blob) {
+    const directory = await openPhotoDirectory();
+    const storageName = crypto.randomUUID();
+    const writable = await (await directory.getFileHandle(storageName, { create: true })).createWritable();
+    try {
+      await writable.write(blob);
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      await directory.removeEntry(storageName).catch(() => {});
+      throw error;
+    }
+    return storageName;
+  }
+
+  async function readPhoto(file) {
+    if (file.blob) return file.blob;
+    const directory = await openPhotoDirectory();
+    const blob = await (await directory.getFileHandle(file.storageName)).getFile();
+    return blob.type === file.type ? blob : blob.slice(0, blob.size, file.type);
+  }
+
+  async function removePhoto(file) {
+    if (file?.storageName) await (await openPhotoDirectory()).removeEntry(file.storageName);
+  }
+
   let zipName;
   let downloadRequested = false;
   let captures = [];
@@ -401,7 +438,9 @@
     viewport.scrollTo(0, 0);
   }
 
-  function showPhoto() {
+  let viewerRequest = 0;
+  async function showPhoto() {
+    const request = ++viewerRequest;
     fitPhoto();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     const photo = exports.get(photoSelect.value);
@@ -412,13 +451,21 @@
         ' ? estimated accuracy ' + compact(location.accuracyMetres) + ' m' +
         ' ? fix age ' + compact(location.ageMs / 1000) + ' s'
       : photo ? 'No location recorded for this photo.' : '';
-    photoUrl = photo ? URL.createObjectURL(photo.blob) : undefined;
-    if (photoUrl) photoImage.src = photoUrl;
-    else photoImage.removeAttribute('src');
+    photoUrl = undefined;
+    photoImage.removeAttribute('src');
+    if (!photo) return;
+    try {
+      const blob = await readPhoto(photo);
+      if (request !== viewerRequest) return;
+      photoUrl = URL.createObjectURL(blob);
+      photoImage.src = photoUrl;
+    } catch (error) {
+      if (request === viewerRequest) say('Could not open photo. ' + error.message);
+    }
   }
 
   function updatePhotoViewer(selected) {
-    photoSelect.replaceChildren(...[...exports].filter(([, file]) => file.blob.type.startsWith('image/'))
+    photoSelect.replaceChildren(...[...exports]
       .map(([key, file]) => new Option(file.filename, key)));
     if (selected && [...photoSelect.options].some(option => option.value === selected)) photoSelect.value = selected;
     byId('photoViewer').hidden = !photoSelect.options.length;
@@ -525,19 +572,14 @@
   }
 
   async function savePhotoSet() {
-    exports.delete('downloadMetadata');
-    const photos = captures.flatMap(capture => capture.photos);
-    zipName = photos.length ? zipFilename(captures[0].startedAt) : null;
-    if (zipName) {
-      const report = { release: 'T', photos: photos.map(summarizePhoto) };
-      exports.set('downloadMetadata', { filename: 'camera-session.json',
-        blob: new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }) });
-    }
+    zipName = captures.some(capture => capture.photos.length) ? zipFilename(captures[0].startedAt) : null;
     try {
       await persistPhotoSet();
       showStorage(zipName ? 'Photo set saved in this browser.' : '');
+      return true;
     } catch {
       showStorage('Could not update browser storage. Download the ZIP before leaving.');
+      return false;
     }
   }
 
@@ -560,14 +602,16 @@
       syncButtons();
       return;
     }
+    const removed = [...exports.values()];
     exports.clear();
+    const cleanup = await Promise.allSettled(removed.map(removePhoto));
     captures = [];
     nextPhotoNumber = 1;
     zipName = null;
     downloadRequested = false;
     updatePhotoViewer();
     showStorage('');
-    say('Photo set cleared.');
+    say(cleanup.some(result => result.status === 'rejected') ? 'Photo set cleared. Some stored files could not be removed.' : 'Photo set cleared.');
     syncButtons();
   };
 
@@ -578,12 +622,16 @@
     const selected = photoSelect.options[index + 1]?.value ?? photoSelect.options[index - 1]?.value;
     syncButtons(true);
     byId('downloadZip').disabled = true;
+    const file = exports.get(filename);
     exports.delete(filename);
     downloadRequested = false;
     captures = captures.map(capture => ({ ...capture, photos: capture.photos.filter(photo => photo.filename !== filename) }))
       .filter(capture => capture.photos.length);
     updatePhotoViewer(selected);
-    await savePhotoSet();
+    if (await savePhotoSet()) {
+      try { await removePhoto(file); }
+      catch { say('Photo removed from the set. Its stored file could not be removed.'); }
+    }
     byId('downloadZip').disabled = !zipName;
     syncButtons();
   };
@@ -597,8 +645,13 @@
         const legacy = !last.captures && metadata ? JSON.parse(await metadata.blob.text()) : null;
         captures = last.captures ?? (legacy?.photos?.length ? [legacy] : []);
         for (const [key, file] of stored) {
-          if (file.blob.type.startsWith('image/')) {
-            exports.set(key, file);
+          if (file.storageName || file.blob?.type.startsWith('image/')) {
+            let saved = file;
+            if (file.blob) {
+              try { saved = { filename: file.filename, type: file.blob.type, storageName: await writePhoto(file.blob) }; }
+              catch { /* Keep the existing IndexedDB photo readable if migration fails. */ }
+            }
+            exports.set(key, saved);
             const number = Number(file.filename.match(/^photo-(\d+)\./)?.[1]);
             if (number >= nextPhotoNumber) nextPhotoNumber = number + 1;
           }
@@ -628,8 +681,10 @@
   // Store already compressed photos without recompressing them.
   async function buildZip(files) {
     const blocks = [], directory = [];
+    let fileCount = 0;
     let offset = 0, directorySize = 0;
-    for (const { filename, blob } of files) {
+    for await (const { filename, blob } of files) {
+      if (++fileCount > 65535) throw new Error('Too many files for one ZIP.');
       const name = new TextEncoder().encode(filename);
       if (offset + blob.size + 100 + 2 * name.length >= 0xffffffff) throw new Error('Capture is too large for this ZIP format.');
       let crc = 0xffffffff;
@@ -667,8 +722,8 @@
     }
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true);
-    end.setUint16(8, files.length, true);
-    end.setUint16(10, files.length, true);
+    end.setUint16(8, fileCount, true);
+    end.setUint16(10, fileCount, true);
     end.setUint32(12, directorySize, true);
     end.setUint32(16, offset, true);
     return new Blob([...blocks, ...directory, end.buffer], { type: 'application/zip' });
@@ -750,7 +805,7 @@
 
     writeDirectory(rootAt, root, 0x8769, 4, 1, exifAt);
     writeDirectory(exifAt, exif, 0x9286, 7, comment.length, commentAt);
-    return new Blob([bytes.subarray(0, start), segment, bytes.subarray(end)], { type: blob.type });
+    return new Blob([blob.slice(0, start), segment, blob.slice(end)], { type: blob.type });
   }
 
   byId('downloadZip').onclick = async () => {
@@ -763,23 +818,25 @@
     try {
       const photos = new Map(captures.flatMap(capture => capture.photos)
         .map(photo => [photo.filename, summarizePhoto(photo)]));
-      const files = [];
       const untagged = [];
-      for (const file of exports.values()) {
-        const photo = photos.get(file.filename);
-        if (!photo) {
-          files.push(file);
-          continue;
+      async function* exportFiles() {
+        for (const file of exports.values()) {
+          const original = await readPhoto(file);
+          let blob = original;
+          try {
+            const photo = photos.get(file.filename);
+            if (!photo || original.type !== 'image/jpeg') throw new Error('EXIF export requires JPEG.');
+            blob = await tagJpeg(original, photo);
+          } catch {
+            untagged.push(file.filename);
+          }
+          yield { filename: file.filename, blob };
         }
-        try {
-          if (file.blob.type !== 'image/jpeg') throw new Error('EXIF export requires JPEG.');
-          files.push({ ...file, blob: await tagJpeg(file.blob, photo) });
-        } catch {
-          files.push(file);
-          untagged.push(file.filename);
-        }
+        yield { filename: 'camera-session.json', blob: new Blob([
+          JSON.stringify({ release: 'U', photos: [...photos.values()] }, null, 2)
+        ], { type: 'application/json' }) };
       }
-      const zip = await buildZip(files);
+      const zip = await buildZip(exportFiles());
       const link = document.createElement('a');
       link.href = URL.createObjectURL(zip);
       link.download = name;
@@ -795,7 +852,7 @@
     } catch (error) { say(error.message); }
     finally {
       buildingZip = false;
-      button.disabled = zipName !== name || !exports.has('downloadMetadata');
+      button.disabled = zipName !== name || !zipName;
       syncButtons();
     }
   };
@@ -865,19 +922,10 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'T', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'U', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
-    let photoBytes = [...exports.values()].filter(file => file.blob.type.startsWith('image/'))
-      .reduce((sum, file) => sum + file.blob.size, 0);
-    if (photoBytes >= 256 * 1024 * 1024) {
-      manualRequest = undefined;
-      say('Photo set is full. Delete a photo before starting another capture.');
-      byId('downloadZip').disabled = !zipName;
-      syncButtons();
-      return;
-    }
     const preview = byId('preview');
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 48;
@@ -948,19 +996,20 @@
         if (!blob.size) throw new Error('The camera returned an empty photo.');
         const extension = blob.type === 'image/png' ? 'png' : 'jpg';
         const filename = 'photo-' + String(nextPhotoNumber++).padStart(4, '0') + '.' + extension;
-        exports.set(filename, { filename, blob });
-        captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples: shotSamples });
-        captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
+        const samples = shotSamples;
         shotSamples = undefined;
+        const storageName = await writePhoto(blob);
+        exports.set(filename, { filename, storageName, type: blob.type });
+        if (!captureReport.photos.length) captures.push(captureReport);
+        captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
+          type: blob.type, location, samples });
+        captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
+        downloadRequested = false;
+        if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
+        updatePhotoViewer(filename);
         try { playShutterBeep(); } catch {}
         if (!captureReport.stoppedAt) say('Photos captured this run: ' + captureReport.photos.length + '. Move to frame the next shot.');
-        photoBytes += blob.size;
         if (!autoCapture) stopCapture();
-        if (photoBytes >= 256 * 1024 * 1024) {
-          captureReport.stopReason = 'Photo data reached the 256 MiB capture limit.';
-          stopCapture();
-        }
       }
     } catch (error) {
       captureReport.captureError = error.message;
@@ -972,8 +1021,6 @@
     captureReport.finalCamera = cameraReport();
     captureReport.magnetometerStatus = byId('magnetometerStatus').textContent;
     if (captureReport.photos.length) {
-      captures.push(captureReport);
-      downloadRequested = false;
       await savePhotoSet();
       updatePhotoViewer(captureReport.photos.at(-1).filename);
     }
@@ -1006,7 +1053,55 @@
     } else if (event.absolute && Number.isFinite(event.alpha)) {
       heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
     }
+    if (track && event.absolute) drawNorth(event);
     if (orientation) logSensor('orientation', { ...orientation, heading, rearCamera: rearCameraDirection(event) });
+  }
+
+  function drawNorth({ alpha, beta, gamma } = {}) {
+    const canvas = byId('northView');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '12px system-ui';
+    ctx.fillStyle = '#234';
+    ctx.textAlign = 'center';
+    if (![alpha, beta, gamma].every(Number.isFinite)) {
+      ctx.fillText('Waiting for north', 80, 50);
+      return;
+    }
+    const [a, b, g] = [alpha, beta, gamma].map(value => value * Math.PI / 180);
+    const north = [Math.sin(a) * Math.cos(g) + Math.cos(a) * Math.sin(b) * Math.sin(g),
+      Math.cos(a) * Math.cos(b), Math.sin(a) * Math.sin(g) - Math.cos(a) * Math.sin(b) * Math.cos(g)];
+    const east = [Math.cos(a) * Math.cos(g) - Math.sin(a) * Math.sin(b) * Math.sin(g),
+      -Math.sin(a) * Math.cos(b), Math.cos(a) * Math.sin(g) + Math.sin(a) * Math.sin(b) * Math.cos(g)];
+    // Orthographically project the local level plane onto the physical screen.
+    ctx.strokeStyle = '#aab5bb';
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i++) {
+      const angle = i * Math.PI / 24;
+      const x = 80 + 30 * (north[0] * Math.cos(angle) + east[0] * Math.sin(angle));
+      const y = 44 - 30 * (north[1] * Math.cos(angle) + east[1] * Math.sin(angle));
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    const dx = north[0] * 30, dy = -north[1] * 30;
+    if (Math.hypot(dx, dy) < 4) {
+      ctx.fillText(north[2] < 0 ? 'N into view' : 'N toward you', 80, 48);
+      return;
+    }
+    const angle = Math.atan2(dy, dx);
+    ctx.strokeStyle = '#155b98';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(80, 44);
+    ctx.lineTo(80 + dx, 44 + dy);
+    for (const turn of [-0.55, 0.55]) {
+      ctx.moveTo(80 + dx, 44 + dy);
+      ctx.lineTo(80 + dx - 8 * Math.cos(angle + turn), 44 + dy - 8 * Math.sin(angle + turn));
+    }
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.fillText('N', 80 + dx + 10 * Math.cos(angle), 48 + dy + 10 * Math.sin(angle));
   }
 
   function rearCameraDirection({ alpha, beta, gamma, absolute }) {
@@ -1087,6 +1182,7 @@
   }
 
 
+  drawNorth();
   report();
   listCameras().then(report).catch(() => {});
   camera.onchange = () => showSavedSettings();
