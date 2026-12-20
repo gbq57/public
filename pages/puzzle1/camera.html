@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (A)</title>
+<title>Camera diagnostics (B)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -23,9 +23,10 @@
   #photoViewport { overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
   #photoViewport.zoomed { touch-action: none; }
   #photoImage { display: block; user-select: none; }
+  #smallPlaybackImage { display: block; width: min(100%, 640px); height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (A)</h1>
+<h1>Camera diagnostics (B)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -72,6 +73,17 @@
   <p id="photoLocation"></p>
   <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
   <p id="photoMotion"></p>
+</section>
+<section>
+  <h2>64 × 48 recordings</h2>
+  <label>Open a saved camera AVI <input id="openSmallRecording" type="file" accept=".avi,video/x-msvideo"></label>
+  <p id="smallPlaybackStatus" role="status"></p>
+  <div id="smallPlayback" hidden>
+    <img id="smallPlaybackImage" width="640" height="480" alt="Recorded camera frame">
+    <button id="playSmall" type="button">Play</button>
+    <label>Frame <input id="seekSmall" type="range" min="0" step="1" value="0"></label>
+    <a id="downloadSmall">Download MJPEG AVI</a>
+  </div>
 </section>
 <script>
   const byId = id => document.getElementById(id);
@@ -159,7 +171,7 @@
     byId('controls').disabled = cameraBusy || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || Boolean(smallRecording) || !track || typeof ImageCapture === 'undefined';
     byId('recordSmall').disabled = busy || recording || buildingZip || restoringCapture || !track;
-    byId('recordSmall').textContent = smallRecording ? 'Stop and save frames' : 'Record 64 × 48';
+    byId('recordSmall').textContent = smallRecording ? 'Stop and save AVI' : 'Record 64 × 48';
     const editingPhotos = cameraBusy || restoringCapture;
     byId('deletePhoto').disabled = editingPhotos;
     byId('clearPhotos').disabled = editingPhotos || !zipName;
@@ -839,6 +851,187 @@
     }
   }
 
+  function buildMjpegAvi(frames, frameIntervalMs) {
+    const bytes = (size, write) => {
+      const view = new DataView(new ArrayBuffer(size));
+      const u32 = (offset, value) => view.setUint32(offset, value, true);
+      const u16 = (offset, value) => view.setUint16(offset, value, true);
+      const fourCC = (offset, value) => {
+        for (let i = 0; i < 4; i++) view.setUint8(offset + i, value.charCodeAt(i));
+      };
+      write(u32, u16, fourCC);
+      return view.buffer;
+    };
+    const chunk = (type, parts, format = '') => {
+      const size = format.length + parts.reduce((sum, part) => sum + (part.size ?? part.byteLength), 0);
+      if (size > 0xffffffff) throw new Error('Recording exceeds the AVI size limit.');
+      const header = bytes(8 + format.length, (u32, u16, fourCC) => {
+        fourCC(0, type);
+        u32(4, size);
+        if (format) fourCC(8, format);
+      });
+      return new Blob([header, ...parts, new Uint8Array(size % 2)]);
+    };
+    const maxFrameSize = frames.reduce((max, frame) => Math.max(max, frame.size), 0);
+    const mainHeader = bytes(56, u32 => {
+      u32(0, frameIntervalMs * 1000);
+      u32(12, 0x10); // AVIF_HASINDEX
+      u32(16, frames.length);
+      u32(24, 1);
+      u32(28, maxFrameSize);
+      u32(32, 64);
+      u32(36, 48);
+    });
+    const streamHeader = bytes(56, (u32, u16, fourCC) => {
+      fourCC(0, 'vids');
+      fourCC(4, 'MJPG');
+      u32(20, frameIntervalMs);
+      u32(24, 1000);
+      u32(32, frames.length);
+      u32(36, maxFrameSize);
+      u32(40, 0xffffffff);
+      u16(52, 64);
+      u16(54, 48);
+    });
+    const streamFormat = bytes(40, (u32, u16, fourCC) => {
+      u32(0, 40);
+      u32(4, 64);
+      u32(8, 48);
+      u16(12, 1);
+      u16(14, 24);
+      fourCC(16, 'MJPG');
+      u32(20, 64 * 48 * 3);
+    });
+    const headers = chunk('LIST', [chunk('avih', [mainHeader]), chunk('LIST', [
+      chunk('strh', [streamHeader]), chunk('strf', [streamFormat])
+    ], 'strl')], 'hdrl');
+    const video = frames.map(frame => chunk('00dc', [frame]));
+    const index = bytes(frames.length * 16, (u32, u16, fourCC) => {
+      let offset = 4; // Relative to the movi list type.
+      frames.forEach((frame, i) => {
+        const entry = i * 16;
+        fourCC(entry, '00dc');
+        u32(entry + 4, 0x10); // AVIIF_KEYFRAME
+        u32(entry + 8, offset);
+        u32(entry + 12, frame.size);
+        offset += video[i].size;
+      });
+    });
+    return new Blob([chunk('RIFF', [headers, chunk('LIST', video, 'movi'), chunk('idx1', [index])], 'AVI ')],
+      { type: 'video/x-msvideo' });
+  }
+
+  let playbackFrames = [], playbackIndex = 0, playbackInterval = 100;
+  let playbackTimer, playbackImageUrl, playbackFileUrl;
+
+  function pauseSmallPlayback() {
+    clearInterval(playbackTimer);
+    playbackTimer = undefined;
+    byId('playSmall').textContent = 'Play';
+  }
+
+  function showSmallFrame(index) {
+    playbackIndex = index;
+    byId('seekSmall').value = index;
+    if (playbackImageUrl) URL.revokeObjectURL(playbackImageUrl);
+    playbackImageUrl = URL.createObjectURL(playbackFrames[index]);
+    byId('smallPlaybackImage').src = playbackImageUrl;
+  }
+
+  function showSmallRecording(file, name, frames, interval) {
+    pauseSmallPlayback();
+    playbackFrames = frames;
+    playbackInterval = interval;
+    byId('seekSmall').max = frames.length - 1;
+    byId('seekSmall').disabled = byId('playSmall').disabled = frames.length === 1;
+    showSmallFrame(0);
+    if (playbackFileUrl) URL.revokeObjectURL(playbackFileUrl);
+    playbackFileUrl = URL.createObjectURL(file);
+    const download = byId('downloadSmall');
+    download.href = playbackFileUrl;
+    download.download = name;
+    byId('smallPlaybackStatus').textContent = frames.length + ' frames at ' + compact(1000 / interval) + ' fps.';
+    byId('smallPlayback').hidden = false;
+  }
+
+  byId('playSmall').onclick = () => {
+    if (playbackTimer !== undefined) {
+      pauseSmallPlayback();
+      return;
+    }
+    if (playbackIndex === playbackFrames.length - 1) showSmallFrame(0);
+    byId('playSmall').textContent = 'Pause';
+    playbackTimer = setInterval(() => {
+      showSmallFrame(playbackIndex + 1);
+      if (playbackIndex === playbackFrames.length - 1) pauseSmallPlayback();
+    }, playbackInterval);
+  };
+  byId('seekSmall').oninput = event => {
+    pauseSmallPlayback();
+    showSmallFrame(event.target.valueAsNumber);
+  };
+
+  async function readSmallAvi(file) {
+    const view = new DataView(await file.arrayBuffer());
+    const fourCC = offset => String.fromCharCode(...new Uint8Array(view.buffer, offset, 4));
+    const u32 = offset => view.getUint32(offset, true);
+    const invalid = () => new Error('Choose a 64 × 48 MJPEG AVI saved by this camera tool.');
+    if (view.byteLength < 12 || fourCC(0) !== 'RIFF' || fourCC(8) !== 'AVI ') throw invalid();
+    function* chunks(start, end) {
+      if (end > view.byteLength || start > end) throw invalid();
+      for (let offset = start; offset < end;) {
+        if (offset + 8 > end) throw invalid();
+        const size = u32(offset + 4);
+        const data = offset + 8;
+        const next = data + size + size % 2;
+        if (next > end) throw invalid();
+        yield { type: fourCC(offset), data, end: data + size, size };
+        offset = next;
+      }
+    }
+    const frames = [];
+    let interval, mjpeg = false;
+    for (const list of chunks(12, u32(4) + 8)) {
+      if (list.type !== 'LIST' || list.size < 4) continue;
+      const format = fourCC(list.data);
+      if (format === 'hdrl') {
+        for (const header of chunks(list.data + 4, list.end)) {
+          if (header.type === 'avih' && header.size >= 40 && u32(header.data + 32) === 64 && u32(header.data + 36) === 48) {
+            interval = u32(header.data) / 1000;
+          }
+          if (header.type !== 'LIST' || header.size < 4 || fourCC(header.data) !== 'strl') continue;
+          for (const stream of chunks(header.data + 4, header.end)) {
+            if (stream.type === 'strh' && stream.size >= 8 && fourCC(stream.data) === 'vids' && fourCC(stream.data + 4) === 'MJPG') mjpeg = true;
+          }
+        }
+      } else if (format === 'movi') {
+        for (const frame of chunks(list.data + 4, list.end)) {
+          if (frame.type === '00dc' && frame.size > 2 && view.getUint16(frame.data) === 0xffd8) {
+            frames.push(file.slice(frame.data, frame.end, 'image/jpeg'));
+          }
+        }
+      }
+    }
+    if (!mjpeg || !(interval > 0) || !frames.length) throw invalid();
+    return { frames, interval };
+  }
+
+  byId('openSmallRecording').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const input = event.target;
+    input.disabled = true;
+    try {
+      const { frames, interval } = await readSmallAvi(file);
+      showSmallRecording(file, file.name, frames, interval);
+    } catch (error) {
+      byId('smallPlaybackStatus').textContent = error.message;
+    } finally {
+      input.value = '';
+      input.disabled = false;
+    }
+  };
+
   byId('recordSmall').onclick = async () => {
     if (byId('recordSmall').disabled) return;
     if (smallRecording) {
@@ -849,10 +1042,10 @@
     const recording = smallRecording = { stopped: false };
     const startedAt = now();
     const preview = byId('preview');
-    const files = [], frames = [];
+    const frames = [];
     const frameIntervalMs = 100;
     syncButtons();
-    say('Recording 64 × 48 JPEG frames.');
+    say('Recording 64 × 48 Motion JPEG.');
     try {
       const source = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
       const output = document.createElement('canvas').getContext('2d');
@@ -860,14 +1053,13 @@
       output.canvas.width = 64;
       output.canvas.height = 48;
       const target = output.createImageData(64, 48);
-      let lastMediaTime, firstMediaTime;
+      let lastMediaTime;
       while (!recording.stopped && frames.length < 65534 && track.readyState === 'live') {
         const tick = performance.now();
         const mediaTime = preview.currentTime;
         const width = preview.videoWidth, height = preview.videoHeight;
         if (preview.readyState >= 2 && width && height && mediaTime !== lastMediaTime) {
           lastMediaTime = mediaTime;
-          firstMediaTime ??= mediaTime;
           if (source.canvas.width !== width) source.canvas.width = width;
           if (source.canvas.height !== height) source.canvas.height = height;
           source.drawImage(preview, 0, 0);
@@ -875,9 +1067,7 @@
           output.putImageData(target, 0, 0);
           const blob = await new Promise(resolve => output.canvas.toBlob(resolve, 'image/jpeg', 0.85));
           if (blob?.type !== 'image/jpeg') throw new Error('JPEG encoding is unavailable.');
-          const filename = 'frame-' + String(frames.length + 1).padStart(5, '0') + '.jpg';
-          files.push({ filename, blob });
-          frames.push({ filename, elapsedMs: Math.round((mediaTime - firstMediaTime) * 1000) });
+          frames.push(blob);
         }
         if (!recording.stopped) {
           await new Promise(resolve => setTimeout(resolve, Math.max(0, frameIntervalMs - (performance.now() - tick))));
@@ -888,17 +1078,11 @@
         return;
       }
       syncButtons(true);
-      say('Packing ' + frames.length + ' JPEG frames.');
-      files.push({ filename: 'frames.json', blob: new Blob([JSON.stringify({
-        startedAt, width: 64, height: 48, frameIntervalMs, frames
-      })], { type: 'application/json' }) });
-      const zip = await buildZip(files);
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(zip);
-      link.download = zipFilename(startedAt).replace('camera-', 'frames-64x48-');
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      say('Download requested for ' + frames.length + ' JPEG frames.');
+      const avi = buildMjpegAvi(frames, frameIntervalMs);
+      const name = zipFilename(startedAt).replace('camera-', 'mjpeg-64x48-').replace(/\.zip$/, '.avi');
+      showSmallRecording(avi, name, frames, frameIntervalMs);
+      byId('downloadSmall').click();
+      say('AVI download requested. Playback is available under 64 × 48 recordings.');
     } catch (error) {
       say('Could not save 64 × 48 frames. ' + error.message);
     } finally {
@@ -1053,7 +1237,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'A', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'B', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1255,7 +1439,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'A', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'B', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
