@@ -3,13 +3,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (W)</title>
+<title>Camera diagnostics (X)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   .cameraBar { display: grid; grid-template-columns: minmax(0, 640px) minmax(6.25rem, 9rem); align-items: center; gap: .5rem; }
   #northView { display: block; width: min(100%, 160px); margin: .25rem auto; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+  .previewFrame { position: relative; overflow: hidden; }
+  #levelLine { position: absolute; left: 50%; top: 50%; width: 80%; height: 2px;
+    pointer-events: none; background: linear-gradient(to right, #fff 0 42%, transparent 42% 58%, #fff 58%);
+    filter: drop-shadow(0 1px 1px #000); }
   #preview { display: block; width: 100%; height: auto; aspect-ratio: auto 4 / 3; object-fit: contain; background: #eee; }
   #record { background: #155b98; color: white; }
   #shutter { background: #236343; color: white; }
@@ -22,10 +26,13 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (W)</h1>
+<h1>Camera diagnostics (X)</h1>
 <div class="cameraBar">
   <div>
-    <video id="preview" width="640" height="480" autoplay muted playsinline></video>
+    <div class="previewFrame">
+      <video id="preview" width="640" height="480" autoplay muted playsinline></video>
+      <div id="levelLine" hidden aria-hidden="true"></div>
+    </div>
     <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
   </div>
   <div class="captureButtons">
@@ -164,6 +171,7 @@
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
+    byId('levelLine').hidden = true;
     drawNorth();
     report();
     syncButtons();
@@ -864,7 +872,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'W', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'X', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1066,7 +1074,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'W', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'X', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1351,6 +1359,11 @@
       rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
       intervalMs: event.interval, sampledAt: now()
     };
+    const line = byId('levelLine');
+    const { x, y } = motion.accelerationIncludingGravity ?? {};
+    // Project gravity onto the screen and draw the perpendicular through the centre.
+    line.hidden = !track || !Number.isFinite(x) || !Number.isFinite(y) || Math.hypot(x, y) < 1.7;
+    if (!line.hidden) line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(x, y) + 'rad)';
     if (track) integratePose(motion);
     logSensor('motion', motion);
   }
