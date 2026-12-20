@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (X)</title>
+<title>Camera diagnostics (Y)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -11,9 +11,8 @@
   #northView { display: block; width: min(100%, 160px); margin: .25rem auto; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   .previewFrame { position: relative; overflow: hidden; }
-  #levelLine { position: absolute; left: 50%; top: 50%; width: 80%; height: 2px;
-    pointer-events: none; background: linear-gradient(to right, #fff 0 42%, transparent 42% 58%, #fff 58%);
-    filter: drop-shadow(0 1px 1px #000); }
+  #levelLine { position: absolute; left: 50%; top: 50%; width: 300%; height: 1px;
+    pointer-events: none; background: #fff; filter: drop-shadow(0 0 1px #000); }
   #preview { display: block; width: 100%; height: auto; aspect-ratio: auto 4 / 3; object-fit: contain; background: #eee; }
   #record { background: #155b98; color: white; }
   #shutter { background: #236343; color: white; }
@@ -26,7 +25,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (X)</h1>
+<h1>Camera diagnostics (Y)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -872,7 +871,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'X', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'Y', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1074,7 +1073,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'X', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'Y', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1360,10 +1359,19 @@
       intervalMs: event.interval, sampledAt: now()
     };
     const line = byId('levelLine');
-    const { x, y } = motion.accelerationIncludingGravity ?? {};
-    // Project gravity onto the screen and draw the perpendicular through the centre.
-    line.hidden = !track || !Number.isFinite(x) || !Number.isFinite(y) || Math.hypot(x, y) < 1.7;
-    if (!line.hidden) line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(x, y) + 'rad)';
+    const { x, y, z } = motion.accelerationIncludingGravity ?? {};
+    const projectedGravity = Math.hypot(x, y);
+    line.hidden = !track || ![x, y, z].every(Number.isFinite) || projectedGravity < 1.7;
+    if (!line.hidden) {
+      // Assume a 65 degree horizontal field of view until the lens is calibrated.
+      const width = byId('preview').clientWidth;
+      const focalPixels = width / (2 * Math.tan(65 * Math.PI / 360));
+      const offset = focalPixels * z / projectedGravity;
+      const horizontal = offset * x / projectedGravity;
+      const vertical = -offset * y / projectedGravity;
+      line.style.transform = 'translate(-50%, -50%) translate(' + horizontal + 'px, ' + vertical +
+        'px) rotate(' + Math.atan2(x, y) + 'rad)';
+    }
     if (track) integratePose(motion);
     logSensor('motion', motion);
   }
