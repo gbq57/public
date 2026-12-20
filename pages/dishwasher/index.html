@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101923">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <title>Dishwasher</title>
+  <style>
+    :root { color-scheme: dark; background: #101923; color: #eef6ff; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; text-align: center; }
+    main { padding: 1rem; }
+    h1 { margin: 0 0 .75rem; font-size: 1rem; font-weight: 500; color: #b6c8d8; }
+    time { display: block; font-size: clamp(2.75rem, 13vw, 6rem); font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    #seconds { font-size: .4em; color: #b6c8d8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Dishwasher starts at 3:45 a.m.</h1>
+    <time id="countdown" aria-label="Time until dishwasher start"><span id="hours-minutes">--:--</span><span id="seconds">:--</span></time>
+  </main>
+  <script>
+    const countdown = document.getElementById('countdown');
+    const hoursMinutes = document.getElementById('hours-minutes');
+    const secondsDisplay = document.getElementById('seconds');
+    const pad = value => String(value).padStart(2, '0');
+
+    function updateCountdown() {
+      const now = new Date();
+      const target = new Date(now);
+      target.setHours(3, 45, 0, 0);
+      if (target <= now) target.setDate(target.getDate() + 1);
+
+      const remaining = Math.ceil((target - now) / 1000);
+      const hours = Math.floor(remaining / 3600);
+      const minutes = Math.floor(remaining / 60) % 60;
+      const seconds = remaining % 60;
+      hoursMinutes.textContent = pad(hours) + ':' + pad(minutes);
+      secondsDisplay.textContent = ':' + pad(seconds);
+      countdown.dateTime = 'PT' + hours + 'H' + minutes + 'M' + seconds + 'S';
+      countdown.setAttribute('aria-label', hours + ' hours, ' + minutes + ' minutes, ' + seconds + ' seconds remaining');
+      setTimeout(updateCountdown, 1000 - now.getMilliseconds());
+    }
+
+    updateCountdown();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Offline setup failed', error));
+    }
+  </script>
+</body>
+</html>
