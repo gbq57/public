@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (V)</title>
+<title>Camera diagnostics (W)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -22,7 +22,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (V)</h1>
+<h1>Camera diagnostics (W)</h1>
 <div class="cameraBar">
   <div>
     <video id="preview" width="640" height="480" autoplay muted playsinline></video>
@@ -811,6 +811,32 @@
     return new Blob([blob.slice(0, start), segment, blob.slice(end)], { type: blob.type });
   }
 
+  function relativeMotion(previous, current) {
+    if (!previous) return null;
+    const from = previous.pose;
+    const to = current.pose;
+    const referencePhoto = previous.filename;
+    if (!from?.quaternionXYZW || !to?.quaternionXYZW || from.originId !== to.originId) {
+      return { referencePhoto, continuous: false };
+    }
+    const [x, y, z, w] = from.quaternionXYZW;
+    const [a, b, c, d] = to.quaternionXYZW;
+    const [dx, dy, dz] = to.positionMetres.map((value, i) => value - from.positionMetres[i]);
+    // Apply the inverse of the previous device-to-world rotation to the displacement.
+    const tx = 2 * (z * dy - y * dz);
+    const ty = 2 * (x * dz - z * dx);
+    const tz = 2 * (y * dx - x * dy);
+    return {
+      referencePhoto, continuous: true,
+      referenceFrame: 'previous photo device axes, rear camera along -Z',
+      translationMetres: [dx + w * tx - y * tz + z * ty,
+        dy + w * ty - z * tx + x * tz, dz + w * tz - x * ty + y * tx],
+      quaternionXYZW: [w * a - x * d - y * c + z * b,
+        w * b + x * c - y * d - z * a,
+        w * c - x * b + y * a - z * d, w * d + x * a + y * b + z * c]
+    };
+  }
+
   byId('downloadZip').onclick = async () => {
     const button = byId('downloadZip');
     const name = zipName;
@@ -819,8 +845,10 @@
     syncButtons();
     say('Building capture ZIP…');
     try {
-      const photos = new Map(captures.flatMap(capture => capture.photos)
-        .map(photo => [photo.filename, summarizePhoto(photo)]));
+      const ordered = captures.flatMap(capture => capture.photos).map(summarizePhoto);
+      const photos = new Map(ordered.map((photo, index) => [photo.filename, {
+        ...photo, relativeMotion: relativeMotion(ordered[index - 1], photo)
+      }]));
       const untagged = [];
       async function* exportFiles() {
         for (const file of exports.values()) {
@@ -836,7 +864,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'V', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'W', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1038,7 +1066,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'V', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'W', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
