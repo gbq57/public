@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (Y)</title>
+<title>Camera diagnostics (Z)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -25,7 +25,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (Y)</h1>
+<h1>Camera diagnostics (Z)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -70,6 +70,7 @@
   <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
   <p id="photoLocation"></p>
   <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
+  <p id="photoMotion"></p>
 </section>
 <script>
   const byId = id => document.getElementById(id);
@@ -454,8 +455,10 @@
     fitPhoto();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     const photo = exports.get(photoSelect.value);
-    const location = captures.flatMap(capture => capture.photos)
-      .find(entry => entry.filename === photoSelect.value)?.location;
+    const photos = captures.flatMap(capture => capture.photos);
+    const index = photos.findIndex(entry => entry.filename === photoSelect.value);
+    const location = photos[index]?.location;
+    byId('photoMotion').textContent = index < 0 ? '' : describePhotoMotion(photos[index - 1], photos[index]);
     byId('photoLocation').textContent = location
       ? location.latitude.toFixed(5) + ', ' + location.longitude.toFixed(5) +
         ' ? estimated accuracy ' + compact(location.accuracyMetres) + ' m' +
@@ -818,6 +821,20 @@
     return new Blob([blob.slice(0, start), segment, blob.slice(end)], { type: blob.type });
   }
 
+  function describePhotoMotion(previous, current) {
+    const motion = relativeMotion(previous, current);
+    if (!motion) return 'First photo in the set.';
+    const reference = 'From ' + motion.referencePhoto + '. ';
+    if (!motion.continuous) return reference + 'Motion estimate unavailable across this tracking gap.';
+    const [x, y, z, w] = motion.quaternionXYZW;
+    const angle = 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180 / Math.PI;
+    const [right, up, back] = motion.translationMetres;
+    return reference + 'Estimated rotation ' + angle.toFixed(1) + '\u00b0.' +
+      ' Translation ' + Math.hypot(right, up, back).toFixed(2) + ' m total (' +
+      right.toFixed(2) + ' m right, ' + up.toFixed(2) + ' m up, ' + (-back).toFixed(2) +
+      ' m forward, signed in the previous photo axes).';
+  }
+
   function relativeMotion(previous, current) {
     if (!previous) return null;
     const from = previous.pose;
@@ -871,7 +888,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'Y', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'Z', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1073,7 +1090,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'Y', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'Z', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
