@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (U)</title>
+<title>Camera diagnostics (V)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -22,7 +22,7 @@
   #photoImage { display: block; user-select: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (U)</h1>
+<h1>Camera diagnostics (V)</h1>
 <div class="cameraBar">
   <div>
     <video id="preview" width="640" height="480" autoplay muted playsinline></video>
@@ -158,6 +158,9 @@
 
   function stopCamera() {
     stopLocation();
+    poseSegment = undefined;
+    absolutePose = undefined;
+    latestPoseMotion = undefined;
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
@@ -833,7 +836,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'U', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'V', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -856,6 +859,119 @@
       syncButtons();
     }
   };
+
+  async function checkSharpness(blob) {
+    const image = await createImageBitmap(blob);
+    try {
+      const canvas = document.createElement('canvas');
+      const size = Math.min(160, image.width, image.height);
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const directions = [[1, 0], [0, 1], [1, 1], [1, -1]];
+      const regions = [[.2, .25], [.8, .75], [.8, .25], [.2, .75], [.5, .5]];
+      let passedRegions = 0;
+      for (const [x, y] of regions) {
+        ctx.drawImage(image, Math.round((image.width - size) * x),
+          Math.round((image.height - size) * y), size, size, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const luminance = (x, y) => {
+          const i = (y * size + x) * 4;
+          return .2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2];
+        };
+        const sharpDirections = directions.filter(([dx, dy]) => {
+          let sharpLines = 0;
+          for (const offset of [-.18, -.09, 0, .09, .18]) {
+            const cx = Math.floor(size * (.5 - dy * offset));
+            const cy = Math.floor(size * (.5 + dx * offset));
+            const reach = Math.floor(size * .27);
+            for (let i = -reach; i < reach; i++) {
+              const x = cx + dx * i, y = cy + dy * i;
+              const step = Math.abs(luminance(x + dx, y + dy) - luminance(x, y));
+              const span = Math.abs(luminance(x + 2 * dx, y + 2 * dy) - luminance(x - dx, y - dy));
+              if (step >= 30 && step >= .72 * span) {
+                sharpLines++;
+                break;
+              }
+            }
+            if (sharpLines >= 2) return true;
+          }
+          return false;
+        });
+        // Both cardinal scans must pass to catch blur along either axis.
+        if (sharpDirections.length >= 3 && directions.slice(0, 2).every(direction => sharpDirections.includes(direction))) {
+          if (++passedRegions === 2) return true;
+        }
+      }
+      return false;
+    } finally {
+      image.close();
+    }
+  }
+
+  let absolutePose;
+  let poseSegment;
+  let latestPoseMotion;
+  let lastUnsteadyMotion = -Infinity;
+  let candidateSegment;
+
+  function motionIsStill() {
+    return latestPoseMotion && performance.now() - latestPoseMotion.time < 300 &&
+      latestPoseMotion.still;
+  }
+
+  function integratePose(reading) {
+    const time = performance.now();
+    const acceleration = ['x', 'y', 'z'].map(axis => reading.acceleration?.[axis]);
+    const rates = ['alpha', 'beta', 'gamma'].map(axis => reading.rotationRate?.[axis]);
+    const still = acceleration.every(Number.isFinite) && rates.every(Number.isFinite) &&
+      Math.hypot(...acceleration) < .4 && Math.hypot(...rates) < 5;
+    latestPoseMotion = { time, still };
+    if (!still) lastUnsteadyMotion = time;
+    for (const segment of [poseSegment, candidateSegment]) {
+      if (segment) integrateSegment(segment, time, acceleration, still);
+    }
+  }
+
+  function integrateSegment(poseSegment, time, acceleration, still) {
+    const dt = (time - poseSegment.time) / 1000;
+    poseSegment.time = time;
+    if (dt > .3 || !absolutePose || time - absolutePose.time > 300 || !acceleration.every(Number.isFinite)) {
+      poseSegment.gap = true;
+      return;
+    }
+    const [x, y, z] = acceleration;
+    const [qx, qy, qz, w] = absolutePose.quaternionXYZW;
+    const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+    const world = [x + w * tx + qy * tz - qz * ty,
+      y + w * ty + qz * tx - qx * tz, z + w * tz + qx * ty - qy * tx];
+    for (let i = 0; i < 3; i++) {
+      const a = still ? 0 : world[i];
+      poseSegment.offset[i] += poseSegment.velocity[i] * dt + a * dt * dt / 2;
+      poseSegment.velocity[i] += a * dt;
+    }
+    poseSegment.duration += dt;
+  }
+
+  function estimatePhotoPose() {
+    const time = performance.now();
+    const still = Boolean(motionIsStill());
+    const quaternionXYZW = absolutePose && time - absolutePose.time < 300 ? absolutePose.quaternionXYZW : null;
+    const previous = poseSegment;
+    const continuous = Boolean(previous && !previous.gap && time - previous.time < 300 &&
+      previous.still && still && quaternionXYZW);
+    const positionMetres = continuous ? previous.position.map((value, i) =>
+      value + previous.offset[i] - previous.velocity[i] * previous.duration / 2) : [0, 0, 0];
+    const originId = continuous ? previous.originId : crypto.randomUUID();
+    return {
+      pose: { originId, positionMetres, quaternionXYZW,
+        referenceFrame: 'east, magnetic north, up',
+        rotationConvention: 'device to world, rear camera along device -Z',
+        translationQuality: continuous ? 'estimated with stationary endpoint correction' : 'origin reset',
+        stationaryAtRequest: still },
+      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres,
+        offset: [0, 0, 0], velocity: [0, 0, 0], duration: 0, gap: false }
+    };
+  }
 
   function playShutterBeep() {
     if (beepContext?.state !== 'running') return;
@@ -922,7 +1038,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'U', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'V', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -978,31 +1094,67 @@
         const request = trigger === 'manual' ? manualRequest : undefined;
         if (request) manualRequest = undefined;
         const requestedAt = request?.at ?? now();
-        const captureRequestedAt = now();
-        const location = latestLocation ? { ...latestLocation,
-          ageMs: Math.max(0, Date.parse(captureRequestedAt) - Date.parse(latestLocation.measuredAt)) } : null;
-        shotSamples = request?.samples ?? [];
-        say('Taking photo...');
-        let blob;
-        try {
-          blob = await capture.takePhoto(photoSettings);
-        } catch (error) {
-          if (!photoSettings || captureReport.photos.length || captureReport.stoppedAt) throw error;
-          captureReport.photoSizeFallback = error.message;
-          photoSettings = undefined;
-          blob = await capture.takePhoto();
+        let attempts = 0;
+        let candidate;
+        while (!captureReport.stoppedAt) {
+          attempts++;
+          lastShotAt = performance.now();
+          const estimate = estimatePhotoPose();
+          candidateSegment = estimate.next;
+          const captureRequestedAt = now();
+          const location = latestLocation ? { ...latestLocation,
+            ageMs: Math.max(0, Date.parse(captureRequestedAt) - Date.parse(latestLocation.measuredAt)) } : null;
+          shotSamples = attempts === 1 ? request?.samples ?? [] : [];
+          say('Taking photo...');
+          let blob;
+          try {
+            blob = await capture.takePhoto(photoSettings);
+          } catch (error) {
+            if (!photoSettings || captureReport.photos.length || captureReport.stoppedAt) throw error;
+            captureReport.photoSizeFallback = error.message;
+            photoSettings = undefined;
+            blob = await capture.takePhoto();
+          }
+          const completedAt = now();
+          if (!blob.size) throw new Error('The camera returned an empty photo.');
+          const samples = shotSamples;
+          shotSamples = undefined;
+          const sharp = await checkSharpness(blob).catch(() => false);
+          candidate = { blob, estimate, captureRequestedAt, completedAt, location, samples, sharp };
+          if (sharp) break;
+          if (trigger === 'stable') {
+            candidate = undefined;
+            heldFrame = undefined;
+            stableSince = performance.now();
+            break;
+          }
+          if (attempts === 3 || !motionIsStill() || lastUnsteadyMotion >= lastShotAt) {
+            if (!captureReport.stoppedAt && !confirm('Sharpness could not be confirmed. Keep the last photo taken?')) candidate = undefined;
+            break;
+          }
+          while (!captureReport.stoppedAt && performance.now() - lastShotAt < 1000 && motionIsStill() && lastUnsteadyMotion < lastShotAt) {
+            await new Promise(resolve => setTimeout(resolve, 80));
+          }
+          if (!motionIsStill() || lastUnsteadyMotion >= lastShotAt || captureReport.stoppedAt) {
+            if (captureReport.stoppedAt || !confirm('The phone moved before the next attempt. Keep the last photo taken?')) candidate = undefined;
+            break;
+          }
         }
-        const completedAt = now();
-        if (!blob.size) throw new Error('The camera returned an empty photo.');
+        if (!candidate || captureReport.stoppedAt) {
+          candidateSegment = undefined;
+          if (!autoCapture) stopCapture();
+          continue;
+        }
+        const { blob, estimate, captureRequestedAt, completedAt, location, samples, sharp } = candidate;
         const extension = blob.type === 'image/png' ? 'png' : 'jpg';
         const filename = 'photo-' + String(nextPhotoNumber++).padStart(4, '0') + '.' + extension;
-        const samples = shotSamples;
-        shotSamples = undefined;
         const storageName = await writePhoto(blob);
+        poseSegment = estimate.next;
+        candidateSegment = undefined;
         exports.set(filename, { filename, storageName, type: blob.type });
         if (!captureReport.photos.length) captures.push(captureReport);
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples });
+          type: blob.type, location, samples, pose: estimate.pose, sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
         if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
@@ -1018,6 +1170,7 @@
 
     shotSamples = undefined;
     manualRequest = undefined;
+    candidateSegment = undefined;
     captureReport.finalCamera = cameraReport();
     captureReport.magnetometerStatus = byId('magnetometerStatus').textContent;
     if (captureReport.photos.length) {
@@ -1053,7 +1206,18 @@
     } else if (event.absolute && Number.isFinite(event.alpha)) {
       heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
     }
-    if (track && event.absolute) drawNorth(event);
+    if (track && event.absolute) {
+      if ([event.alpha, event.beta, event.gamma].every(Number.isFinite)) {
+        const [a, b, g] = [event.alpha, event.beta, event.gamma].map(value => value * Math.PI / 360);
+        const [sa, sb, sg] = [Math.sin(a), Math.sin(b), Math.sin(g)];
+        const [ca, cb, cg] = [Math.cos(a), Math.cos(b), Math.cos(g)];
+        absolutePose = { time: performance.now(), quaternionXYZW: [
+          ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
+          ca * sb * sg + sa * cb * cg, ca * cb * cg - sa * sb * sg
+        ] };
+      }
+      drawNorth(event);
+    }
     if (orientation) logSensor('orientation', { ...orientation, heading, rearCamera: rearCameraDirection(event) });
   }
 
@@ -1159,6 +1323,7 @@
       rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
       intervalMs: event.interval, sampledAt: now()
     };
+    if (track) integratePose(motion);
     logSensor('motion', motion);
   }
 
