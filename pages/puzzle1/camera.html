@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (C)</title>
+<title>Camera diagnostics (D)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -26,7 +26,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (C)</h1>
+<h1>Camera diagnostics (D)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -78,6 +78,7 @@
   <h2>Video review</h2>
   <label>Open a saved camera AVI <input id="openSmallRecording" type="file" accept=".avi,video/x-msvideo"></label>
   <p id="smallPlaybackStatus" role="status"></p>
+  <p id="smallStorageStatus" role="status"></p>
   <div id="smallPlayback" hidden>
     <img id="smallPlaybackImage" width="640" height="480" alt="Recorded camera frame">
     <button id="playSmall" type="button">Play</button>
@@ -97,7 +98,7 @@
   let lastShotAt = -Infinity;
   let devices = [];
   let orientation = null, heading = null, motion = null;
-  let sensorsEnabled = false;
+  let sensorSetup;
   let shotSamples;
   let locationWatch;
   let latestLocation;
@@ -185,7 +186,10 @@
     exposureLock = undefined;
     poseSegment = undefined;
     absolutePose = undefined;
+    relativePose = undefined;
+    relativeFrame = crypto.randomUUID();
     latestPoseMotion = undefined;
+    lastUnsteadyMotion = -Infinity;
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
@@ -268,7 +272,7 @@
     }
   }
 
-  async function applyCameraSettings(active, requested, clear = []) {
+  async function applyCameraSettings(active, requested, clear = [], preferAdvanced = false) {
     const { advanced = [], ...original } = active.getConstraints();
     const replaced = new Set([...Object.keys(requested), ...clear]);
     if (requested.focusMode && requested.focusMode !== 'manual') replaced.add('focusDistance');
@@ -280,12 +284,14 @@
     const remaining = advanced.map(group => Object.fromEntries(
       Object.entries(group).filter(([key]) => !replaced.has(key))))
       .filter(group => Object.keys(group).length);
+    const advancedSettings = { ...original, advanced: [...remaining, requested] };
+    if (preferAdvanced) return active.applyConstraints(advancedSettings);
     const exact = Object.fromEntries(Object.entries(requested).map(([key, value]) => [key, { exact: value }]));
     try {
       await active.applyConstraints({ ...original, advanced: remaining, ...exact });
     } catch {
       // Some devices only accept camera controls in an advanced constraint set.
-      await active.applyConstraints({ ...original, advanced: [...remaining, requested] });
+      await active.applyConstraints(advancedSettings);
     }
   }
 
@@ -342,16 +348,22 @@
     const toggle = document.createElement('button');
     const automatic = current.exposureMode === 'continuous';
     toggle.type = 'button';
-    toggle.textContent = automatic ? 'Lock current exposure' : 'Resume auto exposure';
+    toggle.textContent = automatic ? 'Lock shutter and ISO' : 'Resume auto exposure';
     toggle.disabled = !available.exposureMode?.includes('continuous') ||
       (automatic && !available.exposureMode.includes('manual'));
     toggle.addEventListener('click', toggleExposure);
-    const lockConfirmed = exposureLock && exposureLock.exposureMode === current.exposureMode &&
-      exposureLock.exposureTime === current.exposureTime && exposureLock.iso === current.iso;
+    const lockConfirmed = exposureLock && exposureMatches(current, exposureLock, available);
     const status = lockConfirmed ? ' Exposure locked at ' + compact(current.exposureTime / 10) +
       ' ms, ISO ' + compact(current.iso) + '.' : ' Camera reports ' + displaySetting(current.exposureMode) + ' exposure.';
     exposure.append(toggle, toggle.disabled ? ' Exposure lock unavailable for this camera.' : status);
     panel.append(exposure);
+  }
+
+  function exposureMatches(actual, requested, available) {
+    if (requested.exposureMode === 'continuous') return actual.exposureMode === 'continuous';
+    return ['manual', 'none'].includes(actual.exposureMode) && ['exposureTime', 'iso'].every(key =>
+      Number.isFinite(actual[key]) && actual[key] > 0 &&
+      Math.abs(actual[key] - requested[key]) <= Math.max(.00001, (available[key]?.step || 0) / 2));
   }
 
   async function toggleExposure() {
@@ -360,36 +372,46 @@
     const current = active.getSettings();
     const locking = current.exposureMode === 'continuous';
     const requested = { exposureMode: locking ? 'manual' : 'continuous' };
-    if (locking) {
-      const available = capabilities();
-      for (const key of ['exposureTime', 'iso']) {
-        const value = current[key];
-        const range = available[key];
-        if (!(Number.isFinite(value) && value > 0 && value >= range?.min && value <= range?.max)) {
-          say('Exposure lock unavailable. The browser has not reported a usable shutter time and ISO for auto exposure.');
-          return;
-        }
-        requested[key] = value;
-      }
-    }
+    const available = capabilities();
     const previous = active.getConstraints();
     syncButtons(true);
+    let applying = false;
     try {
-      await applyCameraSettings(active, requested);
-      const actual = active.getSettings();
-      // Chrome on Android can report "none" when manual settings turn auto exposure off.
-      const modeApplied = actual.exposureMode === requested.exposureMode || (locking && actual.exposureMode === 'none');
-      const valuesApplied = !locking || ['exposureTime', 'iso'].every(key =>
-        Number.isFinite(actual[key]) && Math.abs(actual[key] - requested[key]) < 0.00001);
-      if (!modeApplied || !valuesApplied) {
-        throw new Error(locking ? 'The camera did not confirm the exposure lock.' : 'The camera did not confirm continuous auto exposure.');
+      if (locking) {
+        const usable = (settings, key) => Number.isFinite(settings[key]) && settings[key] > 0 &&
+          settings[key] >= available[key]?.min && settings[key] <= available[key]?.max;
+        const keys = ['exposureTime', 'iso'];
+        if (!keys.every(key => Number.isFinite(available[key]?.min) && Number.isFinite(available[key]?.max))) {
+          throw new Error('This camera does not expose both shutter time and ISO controls to the browser.');
+        }
+        let metered = current;
+        if (!keys.every(key => usable(metered, key)) && typeof ImageCapture !== 'undefined') {
+          say('Reading shutter time and ISO from a temporary metering photo…');
+          metered = await readJpegExposure(await new ImageCapture(active).takePhoto());
+        }
+        if (!keys.every(key => usable(metered, key))) {
+          throw new Error('No usable shutter time and ISO were available for the current exposure.');
+        }
+        for (const key of keys) requested[key] = metered[key];
       }
-      exposureLock = locking ? actual : undefined;
-      say(locking ? 'Exposure locked.' : 'Continuous auto exposure resumed.');
+      applying = true;
+      await applyCameraSettings(active, requested);
+      let actual = active.getSettings();
+      if (!exposureMatches(actual, requested, available)) {
+        await applyCameraSettings(active, requested, [], true);
+        actual = active.getSettings();
+      }
+      if (!exposureMatches(actual, requested, available)) {
+        throw new Error(locking ? 'The camera did not confirm the shutter and ISO lock.' : 'The camera did not confirm continuous auto exposure.');
+      }
+      exposureLock = locking ? requested : undefined;
+      say(locking ? 'Shutter and ISO locked.' : 'Continuous auto exposure resumed.');
     } catch (error) {
       let message = error.message;
-      try { await active.applyConstraints(previous); }
-      catch { message += ' Previous camera settings could not be restored.'; }
+      if (applying) {
+        try { await active.applyConstraints(previous); }
+        catch { message += ' Previous camera settings could not be restored.'; }
+      }
       say(message);
     } finally {
       buildControls();
@@ -923,6 +945,7 @@
 
   let playbackFrames = [], playbackIndex = 0, playbackInterval = 100;
   let playbackTimer, playbackImageUrl, playbackFileUrl;
+  let playbackRevision = 0;
 
   function pauseSmallPlayback() {
     clearInterval(playbackTimer);
@@ -939,6 +962,7 @@
   }
 
   function showSmallRecording(file, name, frames, interval, width, height) {
+    playbackRevision++;
     pauseSmallPlayback();
     playbackFrames = frames;
     playbackInterval = interval;
@@ -1027,17 +1051,32 @@
     const file = event.target.files[0];
     if (!file) return;
     const input = event.target;
+    const revision = ++playbackRevision;
     input.disabled = true;
     try {
       const { frames, interval, width, height } = await readSmallAvi(file);
-      showSmallRecording(file, file.name, frames, interval, width, height);
+      if (revision === playbackRevision) showSmallRecording(file, file.name, frames, interval, width, height);
     } catch (error) {
-      byId('smallPlaybackStatus').textContent = error.message;
+      if (revision === playbackRevision) byId('smallPlaybackStatus').textContent = error.message;
     } finally {
       input.value = '';
       input.disabled = false;
     }
   };
+
+  async function restoreSmallRecording() {
+    const status = byId('smallStorageStatus');
+    try {
+      const saved = await useCaptureStore('readonly', store => store.get('latestVideo'));
+      if (!saved || playbackRevision) return;
+      const { frames, interval, width, height } = await readSmallAvi(saved.avi);
+      if (playbackRevision) return;
+      showSmallRecording(saved.avi, saved.name, frames, interval, width, height);
+      status.textContent = 'Latest recording restored from browser storage.';
+    } catch (error) {
+      if (!playbackRevision) status.textContent = 'Could not restore the latest recording. ' + error.message;
+    }
+  }
 
   byId('recordSmall').onclick = async () => {
     if (byId('recordSmall').disabled) return;
@@ -1095,6 +1134,14 @@
       showSmallRecording(avi, name, frames, frameIntervalMs, width, height);
       say('Recording ready to review.');
       byId('smallPlaybackStatus').scrollIntoView({ block: 'start' });
+      const status = byId('smallStorageStatus');
+      status.textContent = 'Keeping the latest recording in browser storage…';
+      try {
+        await useCaptureStore('readwrite', store => store.put({ avi, name }, 'latestVideo'));
+        status.textContent = 'Latest recording kept in browser storage.';
+      } catch (error) {
+        status.textContent = 'Could not keep this recording in browser storage. Use Save MJPEG AVI to keep it.';
+      }
     } catch (error) {
       say('Could not prepare the recording. ' + error.message);
     } finally {
@@ -1109,7 +1156,7 @@
     return `camera-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}_${two(date.getHours())}-${two(date.getMinutes())}-${two(date.getSeconds())}.zip`;
   }
 
-  async function tagJpeg(blob, photo) {
+  async function readJpegExif(blob) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const jpeg = new DataView(bytes.buffer);
     if (jpeg.getUint16(0) !== 0xffd8) throw new Error('Invalid JPEG.');
@@ -1145,6 +1192,31 @@
     const root = directory(original.getUint32(4, little));
     const pointer = root.entries.find(entry => entry.tag === 0x8769);
     const exif = directory(pointer ? new DataView(pointer.bytes.buffer, pointer.bytes.byteOffset, 12).getUint32(8, little) : 0);
+    return { start, end, tiff, original, little, root, exif };
+  }
+
+  async function readJpegExposure(blob) {
+    const { original, little, exif } = await readJpegExif(blob);
+    const valueFor = tag => {
+      const entry = exif.entries.find(item => item.tag === tag);
+      if (!entry) return undefined;
+      const field = new DataView(entry.bytes.buffer, entry.bytes.byteOffset, 12);
+      if (field.getUint32(4, little) !== 1) return undefined;
+      const type = field.getUint16(2, little);
+      if (type === 3) return field.getUint16(8, little);
+      if (type === 4) return field.getUint32(8, little);
+      if (type === 5) {
+        const offset = field.getUint32(8, little);
+        return original.getUint32(offset, little) / original.getUint32(offset + 4, little);
+      }
+    };
+    const sensitivity = valueFor(0x8827);
+    return { exposureTime: valueFor(0x829a) * 10000,
+      iso: sensitivity > 0 && sensitivity < 65535 ? sensitivity : valueFor(0x8833) };
+  }
+
+  async function tagJpeg(blob, photo) {
+    const { start, end, tiff, little, root, exif } = await readJpegExif(blob);
     // Append replacement directories so the existing offsets and thumbnail remain valid.
     root.entries = root.entries.filter(entry => entry.tag !== 0x8769);
     exif.entries = exif.entries.filter(entry => entry.tag !== 0x9286);
@@ -1186,12 +1258,16 @@
     const motion = relativeMotion(previous, current);
     if (!motion) return 'First photo in the set.';
     const reference = 'From ' + motion.referencePhoto + '. ';
-    if (!motion.continuous) return reference + 'Motion estimate unavailable across this tracking gap.';
-    const [x, y, z, w] = motion.quaternionXYZW;
-    const angle = 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180 / Math.PI;
+    let rotation = 'Rotation unavailable. ';
+    if (motion.quaternionXYZW) {
+      const [x, y, z, w] = motion.quaternionXYZW;
+      const angle = 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180 / Math.PI;
+      rotation = 'Estimated rotation ' + angle.toFixed(1) + '\u00b0. ';
+    }
+    if (!motion.translationMetres) return reference + rotation + 'Translation unavailable' +
+      (motion.translationGap ? ' (' + motion.translationGap + ').' : ' across this tracking gap.');
     const [right, up, back] = motion.translationMetres;
-    return reference + 'Estimated rotation ' + angle.toFixed(1) + '\u00b0.' +
-      ' Translation ' + Math.hypot(right, up, back).toFixed(2) + ' m total (' +
+    return reference + rotation + 'Translation ' + Math.hypot(right, up, back).toFixed(2) + ' m total (' +
       right.toFixed(2) + ' m right, ' + up.toFixed(2) + ' m up, ' + (-back).toFixed(2) +
       ' m forward, signed in the previous photo axes).';
   }
@@ -1201,24 +1277,27 @@
     const from = previous.pose;
     const to = current.pose;
     const referencePhoto = previous.filename;
-    if (!from?.quaternionXYZW || !to?.quaternionXYZW || from.originId !== to.originId) {
-      return { referencePhoto, continuous: false };
+    const result = { referencePhoto, continuous: false };
+    if (to?.translationGap && from?.originId !== to.originId) result.translationGap = to.translationGap;
+    const rotationFrame = pose => pose.rotationFrame ?? pose.referenceFrame;
+    if (!from?.quaternionXYZW || !to?.quaternionXYZW || rotationFrame(from) !== rotationFrame(to)) {
+      return result;
     }
     const [x, y, z, w] = from.quaternionXYZW;
     const [a, b, c, d] = to.quaternionXYZW;
+    result.quaternionXYZW = [w * a - x * d - y * c + z * b,
+      w * b + x * c - y * d - z * a, w * c - x * b + y * a - z * d, w * d + x * a + y * b + z * c];
+    if (from.originId !== to.originId) return result;
     const [dx, dy, dz] = to.positionMetres.map((value, i) => value - from.positionMetres[i]);
     // Apply the inverse of the previous device-to-world rotation to the displacement.
     const tx = 2 * (z * dy - y * dz);
     const ty = 2 * (x * dz - z * dx);
     const tz = 2 * (y * dx - x * dy);
     return {
-      referencePhoto, continuous: true,
+      ...result, continuous: true,
       referenceFrame: 'previous photo device axes, rear camera along -Z',
       translationMetres: [dx + w * tx - y * tz + z * ty,
-        dy + w * ty - z * tx + x * tz, dz + w * tz - x * ty + y * tx],
-      quaternionXYZW: [w * a - x * d - y * c + z * b,
-        w * b + x * c - y * d - z * a,
-        w * c - x * b + y * a - z * d, w * d + x * a + y * b + z * c]
+        dy + w * ty - z * tx + x * tz, dz + w * tz - x * ty + y * tx]
     };
   }
 
@@ -1249,7 +1328,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'C', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'D', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1322,14 +1401,24 @@
   }
 
   let absolutePose;
+  let relativePose;
+  let relativeFrame = crypto.randomUUID();
+  const magneticFrame = 'east, magnetic north, up';
+  const motionGapMs = 500;
   let poseSegment;
   let latestPoseMotion;
   let lastUnsteadyMotion = -Infinity;
   let candidateSegment;
 
   function motionIsStill() {
-    return latestPoseMotion && performance.now() - latestPoseMotion.time < 300 &&
+    return latestPoseMotion && performance.now() - latestPoseMotion.time < motionGapMs &&
       latestPoseMotion.still;
+  }
+
+  function currentOrientation(time, frame, still) {
+    const sample = frame === magneticFrame ? absolutePose : frame === relativeFrame ? relativePose : undefined;
+    return sample && (time - sample.time < motionGapMs || (still && lastUnsteadyMotion <= sample.time))
+      ? sample.quaternionXYZW : null;
   }
 
   function integratePose(reading) {
@@ -1346,14 +1435,18 @@
   }
 
   function integrateSegment(poseSegment, time, acceleration, still) {
+    if (poseSegment.gap) return;
     const dt = (time - poseSegment.time) / 1000;
-    poseSegment.time = time;
-    if (dt > .3 || !absolutePose || time - absolutePose.time > 300 || !acceleration.every(Number.isFinite)) {
-      poseSegment.gap = true;
+    if (dt <= 0) return;
+    if (dt * 1000 > motionGapMs) {
+      poseSegment.gap = 'motion or orientation samples stopped';
       return;
     }
+    const quaternion = currentOrientation(time, poseSegment.rotationFrame, still);
+    if (!quaternion || !acceleration.every(Number.isFinite)) return;
+    poseSegment.time = time;
     const [x, y, z] = acceleration;
-    const [qx, qy, qz, w] = absolutePose.quaternionXYZW;
+    const [qx, qy, qz, w] = quaternion;
     const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
     const world = [x + w * tx + qy * tz - qz * ty,
       y + w * ty + qz * tx - qx * tz, z + w * tz + qx * ty - qy * tx];
@@ -1368,20 +1461,31 @@
   function estimatePhotoPose() {
     const time = performance.now();
     const still = Boolean(motionIsStill());
-    const quaternionXYZW = absolutePose && time - absolutePose.time < 300 ? absolutePose.quaternionXYZW : null;
     const previous = poseSegment;
-    const continuous = Boolean(previous && !previous.gap && time - previous.time < 300 &&
-      previous.still && still && quaternionXYZW);
+    let rotationFrame = magneticFrame;
+    if (previous && !previous.gap && currentOrientation(time, previous.rotationFrame, still)) {
+      rotationFrame = previous.rotationFrame;
+    } else if (!currentOrientation(time, magneticFrame, still)) {
+      rotationFrame = relativeFrame;
+    }
+    const quaternionXYZW = currentOrientation(time, rotationFrame, still);
+    let translationGap;
+    if (!previous) translationGap = 'no previous tracked photo in this camera run';
+    else if (previous.gap) translationGap = previous.gap;
+    else if (!quaternionXYZW || rotationFrame !== previous.rotationFrame) translationGap = 'orientation reference unavailable';
+    else if (time - previous.time >= motionGapMs) translationGap = 'motion or orientation samples stopped';
+    else if (!previous.still || !still) translationGap = 'phone was moving or lacked motion readings at one of the photos';
+    const continuous = !translationGap;
     const positionMetres = continuous ? previous.position.map((value, i) =>
       value + previous.offset[i] - previous.velocity[i] * previous.duration / 2) : [0, 0, 0];
     const originId = continuous ? previous.originId : crypto.randomUUID();
     return {
-      pose: { originId, positionMetres, quaternionXYZW,
-        referenceFrame: 'east, magnetic north, up',
+      pose: { originId, positionMetres, quaternionXYZW, rotationFrame, translationGap,
+        referenceFrame: rotationFrame === magneticFrame ? magneticFrame : 'browser-relative orientation, up',
         rotationConvention: 'device to world, rear camera along device -Z',
         translationQuality: continuous ? 'estimated with stationary endpoint correction' : 'origin reset',
         stationaryAtRequest: still },
-      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres,
+      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres, rotationFrame,
         offset: [0, 0, 0], velocity: [0, 0, 0], duration: 0, gap: false }
     };
   }
@@ -1451,7 +1555,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'C', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'D', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1566,8 +1670,16 @@
         candidateSegment = undefined;
         exports.set(filename, { filename, storageName, type: blob.type });
         if (!captureReport.photos.length) captures.push(captureReport);
+        let exposure;
+        if (exposureLock) {
+          const jpeg = blob.type === 'image/jpeg' ? await readJpegExposure(blob).catch(() => undefined) : undefined;
+          exposure = { requested: exposureLock, jpeg: jpeg && {
+            shutterMilliseconds: Number.isFinite(jpeg.exposureTime) ? jpeg.exposureTime / 10 : null,
+            iso: Number.isFinite(jpeg.iso) ? jpeg.iso : null
+          } };
+        }
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples, pose: estimate.pose, sharpness: { passed: sharp, attempts } });
+          type: blob.type, location, samples, pose: estimate.pose, exposure, sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
         if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
@@ -1619,17 +1731,19 @@
     } else if (event.absolute && Number.isFinite(event.alpha)) {
       heading = { degrees: (360 - event.alpha) % 360, source: 'Absolute orientation estimate', sampledAt: now() };
     }
-    if (track && event.absolute) {
+    if (track && !document.hidden) {
       if ([event.alpha, event.beta, event.gamma].every(Number.isFinite)) {
         const [a, b, g] = [event.alpha, event.beta, event.gamma].map(value => value * Math.PI / 360);
         const [sa, sb, sg] = [Math.sin(a), Math.sin(b), Math.sin(g)];
         const [ca, cb, cg] = [Math.cos(a), Math.cos(b), Math.cos(g)];
-        absolutePose = { time: performance.now(), quaternionXYZW: [
+        const sample = { time: performance.now(), quaternionXYZW: [
           ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
           ca * sb * sg + sa * cb * cg, ca * cb * cg - sa * sb * sg
         ] };
+        if (event.absolute) absolutePose = sample;
+        else relativePose = sample;
       }
-      drawNorth(event);
+      if (event.absolute) drawNorth(event);
     }
     if (orientation) logSensor('orientation', { ...orientation, heading, rearCamera: rearCameraDirection(event) });
   }
@@ -1750,13 +1864,15 @@
       line.style.transform = 'translate(-50%, -50%) translate(' + horizontal + 'px, ' + vertical +
         'px) rotate(' + Math.atan2(x, y) + 'rad)';
     }
-    if (track) integratePose(motion);
+    if (track && !document.hidden) integratePose(motion);
     logSensor('motion', motion);
   }
 
-  async function enableSensors() {
-    if (sensorsEnabled) return;
-    sensorsEnabled = true;
+  function enableSensors() {
+    return sensorSetup ??= listenForSensors();
+  }
+
+  async function listenForSensors() {
     startMagnetometer();
     const requests = [
       [window.DeviceOrientationEvent, [['deviceorientation', readOrientation], ['deviceorientationabsolute', readOrientation]]],
@@ -1773,6 +1889,15 @@
     byId('sensorStatus').textContent = 'Orientation: ' + results[0] + '. Motion: ' + results[1] + '.';
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    for (const segment of [poseSegment, candidateSegment]) {
+      if (segment) segment.gap = 'page went into the background';
+    }
+    absolutePose = relativePose = latestPoseMotion = undefined;
+    relativeFrame = crypto.randomUUID();
+  });
+
 
   drawNorth();
   report();
@@ -1780,12 +1905,14 @@
   camera.onchange = () => showSavedSettings();
   showSavedSettings();
   restoreLastCapture();
+  restoreSmallRecording();
   let lockingPortrait = false;
   for (const id of ['start', 'shutter', 'record']) {
     const button = byId(id);
     const action = button.onclick;
     button.onclick = async () => {
       if (lockingPortrait || button.disabled) return;
+      enableSensors();
       lockingPortrait = true;
       const status = byId('portraitStatus');
       try {
