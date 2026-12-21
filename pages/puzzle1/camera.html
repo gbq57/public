@@ -3,12 +3,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (D)</title>
+<title>Camera diagnostics (E)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
   .cameraBar { display: grid; grid-template-columns: minmax(0, 640px) minmax(6.25rem, 9rem); align-items: center; gap: .5rem; }
-  #northView { display: block; width: min(100%, 160px); margin: .25rem auto; }
+  .poseViews { display: flex; justify-content: center; align-items: center; gap: .5rem; margin: .25rem 0; }
+  #northView { display: block; width: min(58%, 160px); }
+  .rotationFigure { width: min(38%, 100px); margin: 0; text-align: center; font-size: .7rem; white-space: nowrap; }
+  #rotationView { display: block; width: 100%; }
+  .currentDirection { color: #155b98; }
+  .lastDirection { color: #a85c00; }
+  #translationValues { font-variant-numeric: tabular-nums; white-space: pre-line; }
+  #translationStatus[data-lost] { color: #a32626; font-weight: 600; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   .previewFrame { position: relative; overflow: hidden; }
   #levelLine { position: absolute; left: 50%; top: 50%; width: 300%; height: 1px;
@@ -26,19 +33,29 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (D)</h1>
+<h1>Camera diagnostics (E)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
       <video id="preview" width="640" height="480" autoplay muted playsinline></video>
       <div id="levelLine" hidden aria-hidden="true"></div>
     </div>
-    <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
+    <div class="poseViews">
+      <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
+      <figure class="rotationFigure">
+        <canvas id="rotationView" width="100" height="88" aria-label="Live camera orientation globe"></canvas>
+        <figcaption><span class="currentDirection">● Now</span> <span class="lastDirection">● Last photo</span></figcaption>
+      </figure>
+    </div>
   </div>
   <div class="captureButtons">
     <button id="shutter" disabled>Take photo now</button>
     <button id="record" disabled>Auto capture</button>
     <button id="recordSmall" disabled>Record low-resolution video</button>
+    <div aria-label="Estimated translation relative to the last photograph">
+      <div id="translationValues">X right —<br>Y up —<br>Z forward —</div>
+      <div id="translationStatus" role="status">Start camera.</div>
+    </div>
   </div>
 </div>
 <div>
@@ -102,6 +119,8 @@
   let shotSamples;
   let locationWatch;
   let latestLocation;
+  let poseDisplayTimer;
+  const altitudeDatum = 'WGS 84 ellipsoid';
 
   function startLocation() {
     const status = byId('locationStatus');
@@ -116,12 +135,22 @@
       latestLocation = {
         latitude, longitude, accuracyMetres: accuracy,
         altitudeMetres: altitude, altitudeAccuracyMetres: altitudeAccuracy,
+        altitudeDatum, geoidModel: null,
         measuredAt: new Date(position.timestamp).toISOString()
       };
-      status.textContent = 'Location available (estimated accuracy ' + compact(accuracy) + ' m).';
+      status.textContent = 'Location available (horizontal accuracy ' + compact(accuracy) + ' m). ' +
+        describeAltitude(latestLocation);
     }, error => {
       status.textContent = 'Location unavailable. ' + error.message;
     }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 });
+  }
+
+  function describeAltitude(location) {
+    if (!Number.isFinite(location.altitudeMetres)) return 'Elevation unavailable.';
+    const accuracy = Number.isFinite(location.altitudeAccuracyMetres)
+      ? ' (vertical accuracy ±' + compact(location.altitudeAccuracyMetres) + ' m)' : '';
+    return 'Elevation ' + location.altitudeMetres.toFixed(2) + ' m above the ' +
+      (location.altitudeDatum ?? altitudeDatum) + accuracy + '.';
   }
 
   function stopLocation() {
@@ -195,6 +224,8 @@
     byId('preview').srcObject = null;
     byId('levelLine').hidden = true;
     drawNorth();
+    clearInterval(poseDisplayTimer);
+    updatePoseDisplay();
     report();
     syncButtons();
   }
@@ -437,6 +468,8 @@
       [track] = stream.getVideoTracks();
       byId('preview').srcObject = stream;
       startLocation();
+      updatePoseDisplay();
+      poseDisplayTimer = setInterval(updatePoseDisplay, 100);
       await restoreFocus(track);
       await restoreOptions(track);
       showSavedSettings(track);
@@ -563,8 +596,8 @@
     byId('photoMotion').textContent = index < 0 ? '' : describePhotoMotion(photos[index - 1], photos[index]);
     byId('photoLocation').textContent = location
       ? location.latitude.toFixed(5) + ', ' + location.longitude.toFixed(5) +
-        ' ? estimated accuracy ' + compact(location.accuracyMetres) + ' m' +
-        ' ? fix age ' + compact(location.ageMs / 1000) + ' s'
+        ' · horizontal accuracy ' + compact(location.accuracyMetres) + ' m' +
+        ' · fix age ' + compact(location.ageMs / 1000) + ' s. ' + describeAltitude(location)
       : photo ? 'No location recorded for this photo.' : '';
     photoUrl = undefined;
     photoImage.removeAttribute('src');
@@ -719,6 +752,7 @@
     }
     const removed = [...exports.values()];
     exports.clear();
+    poseSegment = undefined;
     const cleanup = await Promise.allSettled(removed.map(removePhoto));
     captures = [];
     nextPhotoNumber = 1;
@@ -739,6 +773,7 @@
     byId('downloadZip').disabled = true;
     const file = exports.get(filename);
     exports.delete(filename);
+    if (poseSegment?.filename === filename) poseSegment.gap = 'reference photo was deleted';
     downloadRequested = false;
     captures = captures.map(capture => ({ ...capture, photos: capture.photos.filter(photo => photo.filename !== filename) }))
       .filter(capture => capture.photos.length);
@@ -1272,6 +1307,12 @@
       ' m forward, signed in the previous photo axes).';
   }
 
+  function rotateVector([qx, qy, qz, w], [x, y, z]) {
+    const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+    return [x + w * tx + qy * tz - qz * ty,
+      y + w * ty + qz * tx - qx * tz, z + w * tz + qx * ty - qy * tx];
+  }
+
   function relativeMotion(previous, current) {
     if (!previous) return null;
     const from = previous.pose;
@@ -1288,16 +1329,11 @@
     result.quaternionXYZW = [w * a - x * d - y * c + z * b,
       w * b + x * c - y * d - z * a, w * c - x * b + y * a - z * d, w * d + x * a + y * b + z * c];
     if (from.originId !== to.originId) return result;
-    const [dx, dy, dz] = to.positionMetres.map((value, i) => value - from.positionMetres[i]);
-    // Apply the inverse of the previous device-to-world rotation to the displacement.
-    const tx = 2 * (z * dy - y * dz);
-    const ty = 2 * (x * dz - z * dx);
-    const tz = 2 * (y * dx - x * dy);
+    const displacement = to.positionMetres.map((value, i) => value - from.positionMetres[i]);
     return {
       ...result, continuous: true,
       referenceFrame: 'previous photo device axes, rear camera along -Z',
-      translationMetres: [dx + w * tx - y * tz + z * ty,
-        dy + w * ty - z * tx + x * tz, dz + w * tz - x * ty + y * tx]
+      translationMetres: rotateVector([-x, -y, -z, w], displacement)
     };
   }
 
@@ -1328,7 +1364,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'D', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'E', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1409,6 +1445,15 @@
   let latestPoseMotion;
   let lastUnsteadyMotion = -Infinity;
   let candidateSegment;
+  const globePoints = [];
+  for (let latitude = -90; latitude <= 90; latitude += 30) {
+    const lat = latitude * Math.PI / 180;
+    const step = Math.abs(latitude) === 90 ? 360 : 30;
+    for (let longitude = 0; longitude < 360; longitude += step) {
+      const lon = longitude * Math.PI / 180;
+      globePoints.push([Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)]);
+    }
+  }
 
   function motionIsStill() {
     return latestPoseMotion && performance.now() - latestPoseMotion.time < motionGapMs &&
@@ -1419,6 +1464,71 @@
     const sample = frame === magneticFrame ? absolutePose : frame === relativeFrame ? relativePose : undefined;
     return sample && (time - sample.time < motionGapMs || (still && lastUnsteadyMotion <= sample.time))
       ? sample.quaternionXYZW : null;
+  }
+
+  function updatePoseDisplay() {
+    const time = performance.now();
+    const still = Boolean(motionIsStill());
+    const last = poseSegment;
+    const live = track?.readyState === 'live';
+    const lastOrientation = live && last ? currentOrientation(time, last.rotationFrame, still) : null;
+    let translation, status, lost = false;
+    if (!track) status = 'Start camera.';
+    else if (!last && live) status = 'Take a reference photo.';
+    else {
+      const reason = !live ? 'camera stream ended' : last.gap ||
+        (time - last.time >= motionGapMs ? 'sensor readings stopped' :
+          !last.still ? 'reference photo lacks a stationary pose' : '');
+      lost = Boolean(reason);
+      if (lost) status = 'Tracking lost · ' + reason + '.';
+      else if (!lastOrientation) status = 'Waiting for orientation.';
+      else {
+        const [x, y, z, w] = last.quaternionXYZW;
+        const displacement = last.offset.map((value, i) =>
+          still ? value - last.velocity[i] * last.duration / 2 : value);
+        const [right, up, back] = rotateVector([-x, -y, -z, w], displacement);
+        translation = [-right * last.viewAxis, up, back * last.viewAxis];
+        status = 'From ' + last.filename + '.';
+      }
+    }
+    const values = ['X right', 'Y up', 'Z forward'].map((axis, i) => {
+      const value = translation?.[i];
+      return axis + ' ' + (Number.isFinite(value) ? (Math.abs(value) < .005 ? '0.00' : value.toFixed(2)) + ' m' : '—');
+    }).join('\n');
+    const readout = byId('translationValues');
+    if (readout.textContent !== values) readout.textContent = values;
+    const indicator = byId('translationStatus');
+    if (indicator.textContent !== status) indicator.textContent = status;
+    indicator.toggleAttribute('data-lost', lost);
+
+    const current = live && (lastOrientation || currentOrientation(time, magneticFrame, still) ||
+      currentOrientation(time, relativeFrame, still));
+    const lastDirection = lastOrientation && last.quaternionXYZW && exports.has(last.filename)
+      ? rotateVector(last.quaternionXYZW, [0, 0, last.viewAxis]) : null;
+    drawRotationGlobe(current, lastDirection, track?.getSettings().facingMode === 'user' ? 1 : -1);
+  }
+
+  function drawRotationGlobe(orientation, lastDirection, viewAxis) {
+    const ctx = byId('rotationView').getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 100, 88);
+    ctx.strokeStyle = '#aab5bb';
+    ctx.beginPath();
+    ctx.arc(50, 44, 36, 0, 2 * Math.PI);
+    ctx.stroke();
+    if (!orientation) return;
+    const dot = ([x, depth, z], color, radius) => {
+      ctx.globalAlpha = depth >= 0 ? 1 : .45;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(50 + 36 * x, 44 - 36 * z, radius, 0, 2 * Math.PI);
+      ctx.fill();
+    };
+    const points = globePoints.map(point => rotateVector(orientation, point)).sort((a, b) => a[1] - b[1]);
+    for (const point of points) dot(point, '#657680', 1.3);
+    if (lastDirection) dot(lastDirection, '#a85c00', 5);
+    dot(rotateVector(orientation, [0, 0, viewAxis]), '#155b98', 3);
+    ctx.globalAlpha = 1;
   }
 
   function integratePose(reading) {
@@ -1445,11 +1555,7 @@
     const quaternion = currentOrientation(time, poseSegment.rotationFrame, still);
     if (!quaternion || !acceleration.every(Number.isFinite)) return;
     poseSegment.time = time;
-    const [x, y, z] = acceleration;
-    const [qx, qy, qz, w] = quaternion;
-    const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
-    const world = [x + w * tx + qy * tz - qz * ty,
-      y + w * ty + qz * tx - qx * tz, z + w * tz + qx * ty - qy * tx];
+    const world = rotateVector(quaternion, acceleration);
     for (let i = 0; i < 3; i++) {
       const a = still ? 0 : world[i];
       poseSegment.offset[i] += poseSegment.velocity[i] * dt + a * dt * dt / 2;
@@ -1485,7 +1591,7 @@
         rotationConvention: 'device to world, rear camera along device -Z',
         translationQuality: continuous ? 'estimated with stationary endpoint correction' : 'origin reset',
         stationaryAtRequest: still },
-      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres, rotationFrame,
+      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres, rotationFrame, quaternionXYZW,
         offset: [0, 0, 0], velocity: [0, 0, 0], duration: 0, gap: false }
     };
   }
@@ -1555,7 +1661,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'D', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'E', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1666,7 +1772,7 @@
         const extension = blob.type === 'image/png' ? 'png' : 'jpg';
         const filename = 'photo-' + String(nextPhotoNumber++).padStart(4, '0') + '.' + extension;
         const storageName = await writePhoto(blob);
-        poseSegment = estimate.next;
+        poseSegment = { ...estimate.next, filename, viewAxis: track.getSettings().facingMode === 'user' ? 1 : -1 };
         candidateSegment = undefined;
         exports.set(filename, { filename, storageName, type: blob.type });
         if (!captureReport.photos.length) captures.push(captureReport);
@@ -1900,6 +2006,7 @@
 
 
   drawNorth();
+  updatePoseDisplay();
   report();
   listCameras().then(report).catch(() => {});
   camera.onchange = () => showSavedSettings();
