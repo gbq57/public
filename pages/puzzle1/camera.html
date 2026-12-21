@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (H)</title>
+<title>Camera diagnostics (I)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (H)</h1>
+<h1>Camera diagnostics (I)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -223,6 +223,7 @@
     relativePose = undefined;
     relativeFrame = crypto.randomUUID();
     latestPoseMotion = undefined;
+    accelerationBias = [0, 0, 0];
     lastUnsteadyMotion = -Infinity;
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
@@ -1370,7 +1371,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'H', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'I', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1448,7 +1449,9 @@
   const magneticFrame = 'east, magnetic north, up';
   const motionGapMs = 500;
   const stationaryHoldMs = 300;
-  const maxHandheldSpeedMetresPerSecond = 10;
+  const maxOnFootSpeedMetresPerSecond = 5;
+  const maxVerticalSpeedMetresPerSecond = 2.5;
+  let accelerationBias = [0, 0, 0];
   let motionTrack;
   let motionTrackGap;
   let latestPoseMotion;
@@ -1583,12 +1586,22 @@
     const acceleration = ['x', 'y', 'z'].map(axis => reading.acceleration?.[axis]);
     const rates = ['alpha', 'beta', 'gamma'].map(axis => reading.rotationRate?.[axis]);
     const quiet = acceleration.every(Number.isFinite) && rates.every(Number.isFinite) &&
-      Math.hypot(...acceleration) < .15 && Math.hypot(...rates) < 5;
-    const previousQuietSince = latestPoseMotion && time - latestPoseMotion.time < motionGapMs
-      ? latestPoseMotion.quietSince : null;
-    const quietSince = quiet ? previousQuietSince ?? time : null;
-    const still = quietSince !== null && time - quietSince >= stationaryHoldMs;
-    latestPoseMotion = { time, still, quietSince };
+      Math.hypot(...acceleration) < .35 && Math.hypot(...rates) < 5;
+    const previousWindow = latestPoseMotion && time - latestPoseMotion.time < motionGapMs
+      ? latestPoseMotion.quietWindow : null;
+    let quietWindow = null;
+    if (quiet) {
+      if (previousWindow && Math.hypot(...acceleration.map((value, i) => value - previousWindow.mean[i])) < .12) {
+        const count = Math.min(previousWindow.count + 1, 24);
+        const mean = previousWindow.mean.map((value, i) => value + (acceleration[i] - value) / count);
+        quietWindow = { since: previousWindow.since, count, mean };
+      } else {
+        quietWindow = { since: time, count: 1, mean: acceleration };
+      }
+    }
+    const still = Boolean(quietWindow && quietWindow.count >= 4 && time - quietWindow.since >= stationaryHoldMs);
+    latestPoseMotion = { time, still, quietWindow };
+    if (still) accelerationBias = quietWindow.mean;
     if (!quiet) lastUnsteadyMotion = time;
     const active = freshMotionTrack(time);
     if (!active) {
@@ -1610,10 +1623,16 @@
       active.velocity.fill(0);
       return;
     }
-    const world = rotateVector(quaternion, acceleration);
+    const corrected = acceleration.map((value, i) => value - accelerationBias[i]);
+    const world = rotateVector(quaternion, corrected);
     const nextVelocity = active.velocity.map((velocity, i) => velocity + world[i] * dt);
-    if (!(Math.hypot(...nextVelocity) <= maxHandheldSpeedMetresPerSecond)) {
-      loseMotionTrack('implausible speed in the motion estimate');
+    const [vx, vy, vz] = nextVelocity;
+    const level = active.rotationFrame === magneticFrame;
+    const speedWithinLimit = level
+      ? Math.hypot(vx, vy) <= maxOnFootSpeedMetresPerSecond && Math.abs(vz) <= maxVerticalSpeedMetresPerSecond
+      : Math.hypot(vx, vy, vz) <= maxOnFootSpeedMetresPerSecond;
+    if (!speedWithinLimit) {
+      loseMotionTrack('motion estimate exceeded the on-foot speed limit');
       return;
     }
     for (let i = 0; i < 3; i++) {
@@ -1626,6 +1645,7 @@
     const time = performance.now();
     const still = Boolean(motionIsStill());
     const active = freshMotionTrack(time);
+    if (still && active) active.velocity.fill(0);
     const trackedOrientation = active && currentOrientation(time, active.rotationFrame, still);
     const rotationFrame = trackedOrientation ? active.rotationFrame :
       currentOrientation(time, magneticFrame, still) ? magneticFrame : relativeFrame;
@@ -1643,7 +1663,7 @@
       quaternionXYZW, rotationFrame, translationGap, viewAxis,
       referenceFrame: rotationFrame === magneticFrame ? magneticFrame : 'browser-relative orientation axes',
       rotationConvention: 'device to world, rear camera along device -Z',
-      translationQuality: trackedOrientation ? 'estimated from integrated acceleration with zero velocity at detected stops' : 'unavailable',
+      translationQuality: trackedOrientation ? 'estimated from bias-corrected acceleration with zero velocity at detected stops' : 'unavailable',
       stationaryAtRequest: still
     };
   }
@@ -1713,7 +1733,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'H', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'I', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -2023,6 +2043,7 @@
     if (!document.hidden) return;
     if (motionTrack) loseMotionTrack('page went into the background');
     absolutePose = relativePose = latestPoseMotion = undefined;
+    accelerationBias = [0, 0, 0];
     relativeFrame = crypto.randomUUID();
   });
 
