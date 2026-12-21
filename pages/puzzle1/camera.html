@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (F)</title>
+<title>Camera diagnostics (G)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (F)</h1>
+<h1>Camera diagnostics (G)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -1369,7 +1369,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'F', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'G', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1446,6 +1446,8 @@
   let relativeFrame = crypto.randomUUID();
   const magneticFrame = 'east, magnetic north, up';
   const motionGapMs = 500;
+  const stationaryHoldMs = 300;
+  const maxHandheldSpeedMetresPerSecond = 10;
   let poseSegment;
   let latestPoseMotion;
   let lastUnsteadyMotion = -Infinity;
@@ -1489,8 +1491,7 @@
       else if (!lastOrientation) status = 'Waiting for orientation.';
       else {
         const [x, y, z, w] = last.quaternionXYZW;
-        const displacement = segmentDisplacement(last, still);
-        const [right, up, back] = rotateVector([-x, -y, -z, w], displacement);
+        const [right, up, back] = rotateVector([-x, -y, -z, w], last.offset);
         translation = [-right * last.viewAxis, up, back * last.viewAxis];
         status = 'From ' + last.filename + '.';
       }
@@ -1568,16 +1569,20 @@
     const time = performance.now();
     const acceleration = ['x', 'y', 'z'].map(axis => reading.acceleration?.[axis]);
     const rates = ['alpha', 'beta', 'gamma'].map(axis => reading.rotationRate?.[axis]);
-    const still = acceleration.every(Number.isFinite) && rates.every(Number.isFinite) &&
+    const quiet = acceleration.every(Number.isFinite) && rates.every(Number.isFinite) &&
       Math.hypot(...acceleration) < .4 && Math.hypot(...rates) < 5;
-    latestPoseMotion = { time, still };
-    if (!still) lastUnsteadyMotion = time;
+    const previousQuietSince = latestPoseMotion && time - latestPoseMotion.time < motionGapMs
+      ? latestPoseMotion.quietSince : null;
+    const quietSince = quiet ? previousQuietSince ?? time : null;
+    const still = quietSince !== null && time - quietSince >= stationaryHoldMs;
+    latestPoseMotion = { time, still, quietSince };
+    if (!quiet) lastUnsteadyMotion = time;
     for (const segment of [poseSegment, candidateSegment]) {
-      if (segment) integrateSegment(segment, time, acceleration, still);
+      if (segment) integrateSegment(segment, time, acceleration, quiet, still);
     }
   }
 
-  function integrateSegment(poseSegment, time, acceleration, still) {
+  function integrateSegment(poseSegment, time, acceleration, quiet, still) {
     if (poseSegment.gap) return;
     const dt = (time - poseSegment.time) / 1000;
     if (dt <= 0) return;
@@ -1588,13 +1593,21 @@
     const quaternion = currentOrientation(time, poseSegment.rotationFrame, still);
     if (!quaternion || !acceleration.every(Number.isFinite)) return;
     poseSegment.time = time;
-    const world = rotateVector(quaternion, acceleration);
-    for (let i = 0; i < 3; i++) {
-      const a = still ? 0 : world[i];
-      poseSegment.offset[i] += poseSegment.velocity[i] * dt + a * dt * dt / 2;
-      poseSegment.velocity[i] += a * dt;
+    if (still) {
+      // Stop accumulated velocity drift without moving the position already displayed.
+      poseSegment.velocity.fill(0);
+      return;
     }
-    poseSegment.duration += dt;
+    const world = rotateVector(quaternion, acceleration);
+    const nextVelocity = poseSegment.velocity.map((velocity, i) => velocity + (quiet ? 0 : world[i]) * dt);
+    if (!(Math.hypot(...nextVelocity) <= maxHandheldSpeedMetresPerSecond)) {
+      poseSegment.gap = 'implausible speed in the motion estimate';
+      return;
+    }
+    for (let i = 0; i < 3; i++) {
+      poseSegment.offset[i] += (poseSegment.velocity[i] + nextVelocity[i]) * dt / 2;
+    }
+    poseSegment.velocity = nextVelocity;
   }
 
   function estimatePhotoPose() {
@@ -1614,26 +1627,18 @@
     else if (!quaternionXYZW || !previous.quaternionXYZW || rotationFrame !== previous.rotationFrame) translationGap = 'orientation reference unavailable';
     else if (time - previous.time >= motionGapMs) translationGap = 'motion or orientation samples stopped';
     const continuous = !translationGap;
-    const displacement = continuous ? segmentDisplacement(previous, still) : [0, 0, 0];
-    const positionMetres = continuous ? previous.position.map((value, i) => value + displacement[i]) : [0, 0, 0];
+    const positionMetres = continuous ? previous.position.map((value, i) => value + previous.offset[i]) : [0, 0, 0];
     const originId = continuous ? previous.originId : crypto.randomUUID();
     const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
     return {
       pose: { originId, positionMetres, quaternionXYZW, rotationFrame, translationGap, viewAxis,
         referenceFrame: rotationFrame === magneticFrame ? magneticFrame : 'browser-relative orientation, up',
         rotationConvention: 'device to world, rear camera along device -Z',
-        translationQuality: continuous
-          ? (previous.still && still ? 'estimated with stationary endpoint correction' : 'estimated from integrated acceleration')
-          : 'origin reset',
+        translationQuality: continuous ? 'estimated from integrated acceleration with zero velocity at detected stops' : 'origin reset',
         stationaryAtRequest: still },
-      next: { time, still: still && Boolean(quaternionXYZW), originId, position: positionMetres, rotationFrame, quaternionXYZW, viewAxis,
-        offset: [0, 0, 0], velocity: continuous && !still ? [...previous.velocity] : [0, 0, 0], duration: 0, gap: false }
+      next: { time, originId, position: positionMetres, rotationFrame, quaternionXYZW, viewAxis,
+        offset: [0, 0, 0], velocity: continuous && !still ? [...previous.velocity] : [0, 0, 0], gap: false }
     };
-  }
-
-  function segmentDisplacement(segment, still) {
-    return segment.offset.map((value, i) => segment.still && still
-      ? value - segment.velocity[i] * segment.duration / 2 : value);
   }
 
   function playShutterBeep() {
@@ -1701,7 +1706,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'F', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'G', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
