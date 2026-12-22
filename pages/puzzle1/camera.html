@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (I)</title>
+<title>Camera diagnostics (J)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (I)</h1>
+<h1>Camera diagnostics (J)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -1371,7 +1371,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'I', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'J', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1533,28 +1533,56 @@
     showLastPhotoDot(photoOrientation, lastDirection, viewAxis);
   }
 
-  const horizontalFovDegrees = 65;
+  const cameraModel = {
+    type: 'pinhole', image: 'full uncropped frame',
+    focalLengthLongDimensionFraction: 0.74163,
+    portraitOpticalCentreEdgeFractions: [0.496144, 0.501960],
+    pixelOrigin: 'top-left pixel centre', rotateOpticalCentreWithImage: true
+  };
+
+  function rotateImageVector(x, y, angle) {
+    switch (angle) {
+      case 90: return [y, -x];
+      case 180: return [-x, -y];
+      case 270: return [-y, x];
+      default: return [x, y];
+    }
+  }
+
+  function previewProjection(preview) {
+    const { videoWidth, videoHeight, clientWidth, clientHeight } = preview;
+    if (!videoWidth || !videoHeight || !clientWidth || !clientHeight) return null;
+    const screenAngle = screen.orientation?.angle ?? 0;
+    const landscape = videoWidth > videoHeight;
+    const angle = landscape ? (screenAngle === 270 ? 270 : 90) : (screenAngle === 180 ? 180 : 0);
+    const [portraitX, portraitY] = cameraModel.portraitOpticalCentreEdgeFractions;
+    const [offsetX, offsetY] = rotateImageVector(portraitX - .5, portraitY - .5, angle);
+    const scale = Math.min(clientWidth / videoWidth, clientHeight / videoHeight);
+    const width = videoWidth * scale, height = videoHeight * scale;
+    const left = (clientWidth - width) / 2, top = (clientHeight - height) / 2;
+    return { angle, width, height, left, top,
+      centreX: left + width * (.5 + offsetX), centreY: top + height * (.5 + offsetY),
+      focalLength: Math.max(videoWidth, videoHeight) * cameraModel.focalLengthLongDimensionFraction * scale };
+  }
 
   function showLastPhotoDot(orientation, direction, viewAxis) {
     const dot = byId('lastPhotoDot');
-    const preview = byId('preview');
-    if (!orientation || !direction || !preview.videoWidth || !preview.videoHeight) {
+    const projection = previewProjection(byId('preview'));
+    if (!orientation || !direction || !projection) {
       dot.hidden = true;
       return;
     }
     const [qx, qy, qz, w] = orientation;
     const [x, y, z] = rotateVector([-qx, -qy, -qz, w], direction);
     const depth = z * viewAxis;
-    const width = preview.clientWidth, height = preview.clientHeight;
-    const scale = Math.min(width / preview.videoWidth, height / preview.videoHeight);
-    const frameWidth = preview.videoWidth * scale, frameHeight = preview.videoHeight * scale;
-    const focalPixels = frameWidth / (2 * Math.tan(horizontalFovDegrees * Math.PI / 360));
-    const dx = -viewAxis * focalPixels * x / depth;
-    const dy = -focalPixels * y / depth;
-    dot.hidden = !(depth > 0 && Math.abs(dx) <= frameWidth / 2 && Math.abs(dy) <= frameHeight / 2);
+    const [imageX, imageY] = rotateImageVector(-viewAxis * x, -y, projection.angle);
+    const u = projection.centreX + projection.focalLength * imageX / depth;
+    const v = projection.centreY + projection.focalLength * imageY / depth;
+    dot.hidden = !(depth > 0 && u >= projection.left && u < projection.left + projection.width &&
+      v >= projection.top && v < projection.top + projection.height);
     if (!dot.hidden) {
-      dot.style.left = width / 2 + dx + 'px';
-      dot.style.top = height / 2 + dy + 'px';
+      dot.style.left = u + 'px';
+      dot.style.top = v + 'px';
     }
   }
 
@@ -1733,7 +1761,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'I', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'J', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1830,7 +1858,7 @@
           } };
         }
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples, pose: estimate, exposure, sharpness: { passed: sharp, attempts } });
+          type: blob.type, location, samples, pose: estimate, cameraModel, exposure, sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
         if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
@@ -2003,16 +2031,15 @@
     const line = byId('levelLine');
     const { x, y, z } = motion.accelerationIncludingGravity ?? {};
     const projectedGravity = Math.hypot(x, y);
-    line.hidden = !track || ![x, y, z].every(Number.isFinite) || projectedGravity < 1.7;
+    const projection = track && previewProjection(byId('preview'));
+    line.hidden = !projection || ![x, y, z].every(Number.isFinite) || projectedGravity < 1.7;
     if (!line.hidden) {
-      // Assume a 65 degree horizontal field of view until the lens is calibrated.
-      const width = byId('preview').clientWidth;
-      const focalPixels = width / (2 * Math.tan(horizontalFovDegrees * Math.PI / 360));
-      const offset = focalPixels * z / projectedGravity;
-      const horizontal = offset * x / projectedGravity;
-      const vertical = -offset * y / projectedGravity;
-      line.style.transform = 'translate(-50%, -50%) translate(' + horizontal + 'px, ' + vertical +
-        'px) rotate(' + Math.atan2(x, y) + 'rad)';
+      const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
+      const [normalX, normalY] = rotateImageVector(-viewAxis * x, -y, projection.angle);
+      const offset = -projection.focalLength * z * viewAxis / (projectedGravity * projectedGravity);
+      line.style.left = projection.centreX + offset * normalX + 'px';
+      line.style.top = projection.centreY + offset * normalY + 'px';
+      line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(normalX, -normalY) + 'rad)';
     }
     if (track && !document.hidden) integratePose(motion);
     logSensor('motion', motion);
