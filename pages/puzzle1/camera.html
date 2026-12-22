@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (Q)</title>
+<title>Camera diagnostics (R)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (Q)</h1>
+<h1>Camera diagnostics (R)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -372,7 +372,10 @@
   }
 
   async function applyCameraSettings(active, requested, clear = [], preferAdvanced = false) {
-    const { advanced = [], ...original } = active.getConstraints();
+    const { advanced = [], ...existing } = active.getConstraints();
+    // Chromium handles camera controls separately from stream constraints such as width and deviceId.
+    const cameraKeys = new Set([...Object.keys(controlLabels), 'exposureMode', 'exposureTime', 'iso']);
+    const original = Object.fromEntries(Object.entries(existing).filter(([key]) => cameraKeys.has(key)));
     const replaced = new Set([...Object.keys(requested), ...clear]);
     if (requested.focusMode && requested.focusMode !== 'manual') replaced.add('focusDistance');
     if (requested.whiteBalanceMode && requested.whiteBalanceMode !== 'manual') replaced.add('colorTemperature');
@@ -380,9 +383,10 @@
       replaced.add('exposureTime');
       replaced.add('iso');
     }
+    if (requested.exposureMode === 'manual') replaced.add('exposureCompensation');
     for (const key of replaced) delete original[key];
     const remaining = advanced.map(group => Object.fromEntries(
-      Object.entries(group).filter(([key]) => !replaced.has(key))))
+      Object.entries(group).filter(([key]) => cameraKeys.has(key) && !replaced.has(key))))
       .filter(group => Object.keys(group).length);
     const advancedSettings = { ...original, advanced: [...remaining, requested] };
     if (preferAdvanced) return active.applyConstraints(advancedSettings);
@@ -418,6 +422,10 @@
         continue;
       }
       if (key === 'colorTemperature') continue;
+      if (key === 'exposureCompensation') {
+        panel.append(exposureCompensationControl(current, available.exposureCompensation));
+        continue;
+      }
       const range = available[key];
       const value = current[key];
       const label = document.createElement('label');
@@ -434,9 +442,6 @@
       } else if (Number.isFinite(range?.min) && Number.isFinite(range?.max)) {
         const input = document.createElement('input');
         Object.assign(input, { type: 'number', name: key, min: range.min, max: range.max, step: 'any' });
-        if (key === 'exposureCompensation') {
-          input.disabled = current.exposureMode !== 'continuous' || range.min === range.max;
-        }
         const selected = preferred ?? value;
         if (Number.isFinite(selected) && selected >= range.min && selected <= range.max) input.value = selected;
         input.addEventListener('change', () => applyControl(input));
@@ -453,14 +458,18 @@
     const toggle = document.createElement('button');
     const automatic = current.exposureMode === 'continuous';
     toggle.type = 'button';
-    toggle.textContent = automatic ? 'Lock shutter and ISO' : 'Resume auto exposure';
+    toggle.textContent = automatic ? 'Lock exposure' : 'Return to Auto';
     toggle.disabled = !available.exposureMode?.includes('continuous') ||
       (automatic && !available.exposureMode.includes('manual'));
     toggle.addEventListener('click', toggleExposure);
     const lockConfirmed = exposureLock && exposureMatches(current, exposureLock, available);
-    const status = lockConfirmed ? ' Exposure locked at ' + compact(current.exposureTime / 10) +
-      ' ms, ISO ' + compact(current.iso) + '.' : ' Camera reports ' + displaySetting(current.exposureMode) + ' exposure.';
+    const status = automatic ? ' Auto exposure.' : lockConfirmed ? ' Manual exposure.' :
+      ' Camera reports ' + displaySetting(current.exposureMode) + ' exposure.';
     exposure.append(toggle, toggle.disabled ? ' Exposure lock unavailable for this camera.' : status);
+    if (lockConfirmed) {
+      exposure.append(manualExposureControl('exposureTime', current, available));
+      exposure.append(manualExposureControl('iso', current, available));
+    }
     panel.append(exposure);
     if (available.focusMode?.includes('manual') && current.focusMode !== 'manual') {
       const hold = document.createElement('button');
@@ -468,6 +477,110 @@
       hold.textContent = 'Hold current focus';
       hold.onclick = holdCurrentFocus;
       panel.append(hold);
+    }
+  }
+
+  function exposureCompensationControl(current, range) {
+    const row = document.createElement('div');
+    if (current.exposureMode !== 'continuous') {
+      row.textContent = 'EV compensation · available in Auto exposure.';
+      return row;
+    }
+    const label = document.createElement('label');
+    const reported = current.exposureCompensation;
+    label.append('EV compensation (reported: ' + displaySetting(reported) + ') ');
+    const minimum = Math.ceil((range?.min - .00001) * 3);
+    const maximum = Math.floor((range?.max + .00001) * 3);
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || maximum <= minimum) {
+      label.append('One-third-step adjustment unavailable.');
+      row.append(label);
+      return row;
+    }
+    const input = document.createElement('select');
+    const preferred = preferredOptions.exposureCompensation ?? reported;
+    const placeholder = new Option('Select EV', '');
+    placeholder.disabled = true;
+    input.add(placeholder);
+    input.value = '';
+    for (let thirds = minimum; thirds <= maximum; thirds++) {
+      const ev = Math.max(range.min, Math.min(range.max, thirds / 3));
+      const magnitude = Math.abs(thirds);
+      const whole = Math.floor(magnitude / 3);
+      const fraction = ['', '⅓', '⅔'][magnitude % 3];
+      const sign = thirds < 0 ? '−' : thirds > 0 ? '+' : '';
+      const caption = sign + (whole || !fraction ? whole : '') + fraction + ' EV';
+      input.add(new Option(caption, String(ev)));
+      if (Math.abs(ev - preferred) < .00001) input.value = String(ev);
+    }
+    input.onchange = () => {
+      if (track && !byId('controls').disabled && !input.disabled) {
+        applyControlValue(track, 'exposureCompensation', Number(input.value));
+      }
+    };
+    label.append(input);
+    row.append(label);
+    return row;
+  }
+
+  function exposureThirdStop(value, range, direction) {
+    if (!Number.isFinite(value) || !Number.isFinite(range?.min) || !Number.isFinite(range?.max)) return value;
+    let target = value * Math.pow(2, direction / 3);
+    if (range.step > 0) target = range.min + Math.round((target - range.min) / range.step) * range.step;
+    return Math.max(range.min, Math.min(range.max, target));
+  }
+
+  function manualExposureControl(key, current, available) {
+    const row = document.createElement('div');
+    const title = key === 'exposureTime' ? 'Shutter' : 'ISO';
+    const value = current[key];
+    const seconds = value / 10000;
+    const shown = key === 'iso' ? String(value) : seconds < 1
+      ? '1/' + compact(1 / seconds) + ' s' : compact(seconds) + ' s';
+    row.append(title + ' ' + shown + ' ');
+    for (const direction of [-1, 1]) {
+      const button = document.createElement('button');
+      const step = direction < 0 ? '−⅓ stop' : '+⅓ stop';
+      button.type = 'button';
+      button.textContent = step;
+      button.setAttribute('aria-label', title + ' ' + step);
+      const next = exposureThirdStop(value, available[key], direction);
+      button.disabled = direction < 0 ? next >= value : next <= value;
+      button.onclick = () => adjustManualExposure(key, direction);
+      row.append(button);
+    }
+    return row;
+  }
+
+  async function adjustManualExposure(key, direction) {
+    const active = track;
+    if (!active || !exposureLock || byId('controls').disabled) return;
+    const current = active.getSettings();
+    const available = capabilities();
+    if (!exposureMatches(current, exposureLock, available)) return;
+    const requested = { exposureMode: 'manual', exposureTime: current.exposureTime, iso: current.iso };
+    requested[key] = exposureThirdStop(current[key], available[key], direction);
+    if (requested[key] === current[key]) return;
+    const previous = active.getConstraints();
+    syncButtons(true);
+    try {
+      await applyCameraSettings(active, requested);
+      if (!exposureMatches(active.getSettings(), requested, available)) {
+        await applyCameraSettings(active, requested, [], true);
+      }
+      if (!exposureMatches(active.getSettings(), requested, available)) {
+        throw new Error('Chrome did not confirm the manual exposure adjustment.');
+      }
+      exposureLock = requested;
+      say('Manual exposure updated.');
+    } catch (error) {
+      let message = error.message;
+      try { await active.applyConstraints(previous); }
+      catch { message += ' The previous exposure could not be restored.'; }
+      say(message);
+    } finally {
+      buildControls();
+      report();
+      syncButtons();
     }
   }
 
@@ -624,8 +737,9 @@
     finally { image.close(); }
   }
 
-  function exposureDarkened(before, after) {
-    return Number.isFinite(before) && after < before * .8 && before - after > 8;
+  function exposureBrightnessChanged(before, after) {
+    return Number.isFinite(before) && Number.isFinite(after) &&
+      Math.min(before, after) < Math.max(before, after) * .8 && Math.abs(before - after) > 8;
   }
 
   async function toggleExposure() {
@@ -635,6 +749,10 @@
     const locking = current.exposureMode === 'continuous';
     const requested = { exposureMode: locking ? 'manual' : 'continuous' };
     const available = capabilities();
+    const ev = preferredOptions.exposureCompensation;
+    if (!locking && Number.isFinite(ev) && ev >= available.exposureCompensation?.min && ev <= available.exposureCompensation?.max) {
+      requested.exposureCompensation = ev;
+    }
     const previous = active.getConstraints();
     syncButtons(true);
     let applying = false;
@@ -661,7 +779,7 @@
             metered = await readJpegExposure(autoPhoto);
           } catch { /* A camera may expose track settings without still-photo metadata. */ }
         }
-        if (!metered || !keys.every(key => usable(metered, key))) metered = current;
+        if (!metered || !keys.every(key => usable(metered, key))) metered = active.getSettings();
         if (!keys.every(key => usable(metered, key))) {
           throw new Error('No usable shutter time and ISO were available for the current exposure.');
         }
@@ -679,23 +797,23 @@
       }
       if (locking && brightnessContext) {
         const lockedPreview = await previewAfterExposureChange(preview, brightnessContext);
-        if (exposureDarkened(previewBrightness, lockedPreview)) {
-          throw new Error('Locking made the preview substantially darker.');
+        if (exposureBrightnessChanged(previewBrightness, lockedPreview)) {
+          throw new Error('Locking changed the preview brightness substantially.');
         }
         if (meter && autoPhoto) {
           const lockedPhoto = await meter.takePhoto();
           const before = await photoBrightness(brightnessContext, autoPhoto);
           const after = await photoBrightness(brightnessContext, lockedPhoto);
-          if (exposureDarkened(before, after)) throw new Error('Locking made the test photo substantially darker.');
+          if (exposureBrightnessChanged(before, after)) throw new Error('Locking changed the test photo brightness substantially.');
           const resumedPreview = await previewAfterExposureChange(preview, brightnessContext);
-          if (exposureDarkened(previewBrightness, resumedPreview) ||
+          if (exposureBrightnessChanged(previewBrightness, resumedPreview) ||
               !exposureMatches(active.getSettings(), requested, available)) {
             throw new Error('The camera did not preserve the exposure lock after taking a photo.');
           }
         }
       }
       exposureLock = locking ? requested : undefined;
-      say(locking ? 'Shutter and ISO locked.' : 'Continuous auto exposure resumed.');
+      say(locking ? 'Exposure locked. Manual controls are active.' : 'Continuous auto exposure resumed.');
     } catch (error) {
       let message = error.message;
       if (applying) {
@@ -852,6 +970,7 @@
       catch { preferenceWarning = ' This browser could not save the focus preference.'; }
     }
     try {
+      const previousKelvin = name === 'colorTemperature' ? active.getSettings().colorTemperature : undefined;
       if (name === 'colorTemperature') {
         await requestWhiteBalanceTemperature(active, value);
         whiteBalanceLockRequested = false;
@@ -869,9 +988,11 @@
         const kelvin = Number.isFinite(actual.colorTemperature) && actual.colorTemperature > 0
           ? actual.colorTemperature + ' K' : 'no Kelvin value';
         const unconfirmed = actual.whiteBalanceMode !== 'manual' || !(actual.colorTemperature > 0);
+        const unchanged = actual.colorTemperature === previousKelvin && actual.colorTemperature !== value;
         say('Requested ' + value + ' K. Chrome reports ' + kelvin + ' and ' +
           displaySetting(actual.whiteBalanceMode) + ' white balance.' +
-          (unconfirmed ? ' The Kelvin change could not be confirmed.' : '') + preferenceWarning);
+          (unconfirmed ? ' The Kelvin change could not be confirmed.' : unchanged ? ' The reported preset stayed the same.' : '') +
+          preferenceWarning);
         return;
       }
       const unconfirmed = Object.keys(requested).filter(key => {
@@ -1707,7 +1828,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'Q', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'R', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -2030,7 +2151,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'Q', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'R', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
