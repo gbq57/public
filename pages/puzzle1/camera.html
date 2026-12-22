@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (O)</title>
+<title>Camera diagnostics (P)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (O)</h1>
+<h1>Camera diagnostics (P)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -405,6 +405,11 @@
     const current = track.getSettings();
     const available = capabilities();
     for (const [key, title] of Object.entries(controlLabels)) {
+      if (key === 'whiteBalanceMode') {
+        panel.append(whiteBalanceControl(current, available));
+        continue;
+      }
+      if (key === 'colorTemperature') continue;
       const range = available[key];
       const value = current[key];
       const label = document.createElement('label');
@@ -424,7 +429,6 @@
         if (key === 'exposureCompensation') {
           input.disabled = current.exposureMode !== 'continuous' || range.min === range.max;
         }
-        if (key === 'colorTemperature') input.disabled = current.whiteBalanceMode !== 'manual';
         const selected = preferred ?? value;
         if (Number.isFinite(selected) && selected >= range.min && selected <= range.max) input.value = selected;
         input.addEventListener('change', () => applyControl(input));
@@ -457,6 +461,50 @@
       hold.onclick = holdCurrentFocus;
       panel.append(hold);
     }
+  }
+
+  function whiteBalanceControl(current, available) {
+    const row = document.createElement('div');
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    const apply = document.createElement('button');
+    const range = available.colorTemperature;
+    const auto = available.whiteBalanceMode?.includes('continuous');
+    const manual = available.whiteBalanceMode?.includes('manual') &&
+      Number.isFinite(range?.min) && Number.isFinite(range?.max);
+    const mode = preferredOptions.whiteBalanceMode ?? current.whiteBalanceMode;
+    const kelvin = preferredOptions.colorTemperature ?? current.colorTemperature;
+    input.type = 'text';
+    input.size = 10;
+    input.placeholder = auto && manual ? 'Auto or Kelvin' : auto ? 'Auto' : 'Kelvin';
+    if (mode === 'continuous') input.value = 'Auto';
+    if (mode === 'manual' && Number.isFinite(kelvin) && kelvin > 0) input.value = kelvin;
+    input.disabled = apply.disabled = !auto && !manual;
+    apply.type = 'button';
+    apply.textContent = 'Apply white balance';
+    apply.onclick = () => {
+      if (!track || byId('controls').disabled || input.disabled) return;
+      const value = input.value.trim();
+      if (auto && /^auto(?:matic)?$/i.test(value)) return applyControlValue(track, 'whiteBalanceMode', 'continuous');
+      const match = /^(\d+(?:\.\d+)?)\s*k?$/i.exec(value);
+      const temperature = match ? Number(match[1]) : NaN;
+      if (manual && temperature >= range.min && temperature <= range.max) {
+        return applyControlValue(track, 'colorTemperature', temperature);
+      }
+      say(auto && manual ? 'Enter Auto or a value from ' + range.min + ' to ' + range.max + ' K.' :
+        auto ? 'This camera supports Auto white balance.' : 'Enter a value from ' + range.min + ' to ' + range.max + ' K.');
+    };
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      apply.click();
+    });
+    const reportedTemperature = Number.isFinite(current.colorTemperature) && current.colorTemperature > 0
+      ? ', ' + current.colorTemperature + ' K' : '';
+    label.append('White balance (reported: ' + displaySetting(current.whiteBalanceMode) + reportedTemperature + ') ', input);
+    row.append(label, ' ', apply, manual ? ' Range ' + range.min + '–' + range.max + ' K' :
+      ' Chrome does not expose manual Kelvin control.');
+    return row;
   }
 
   async function holdCurrentFocus() {
@@ -705,6 +753,7 @@
 
   async function applyControlValue(active, name, value) {
     const requested = { [name]: value };
+    if (name === 'colorTemperature') requested.whiteBalanceMode = 'manual';
     if (requested.whiteBalanceMode === 'continuous') {
       // Android Chrome can keep the previous Kelvin setting inside the camera session.
       preferredOptions.whiteBalanceMode = 'continuous';
@@ -735,14 +784,21 @@
       catch { preferenceWarning = ' This browser could not save the focus preference.'; }
     }
     try {
-      await applyCameraSettings(active, requested);
+      await applyCameraSettings(active, requested, [], name === 'colorTemperature');
       if (!name.startsWith('focus')) {
-        preferredOptions[name] = requested[name];
+        Object.assign(preferredOptions, requested);
         if (requested.whiteBalanceMode && requested.whiteBalanceMode !== 'manual') delete preferredOptions.colorTemperature;
         try { localStorage.setItem(optionsKey(active), JSON.stringify(preferredOptions)); }
         catch { preferenceWarning = ' This browser could not save the preference.'; }
       }
       const actual = active.getSettings();
+      if (name === 'colorTemperature') {
+        const kelvin = Number.isFinite(actual.colorTemperature) && actual.colorTemperature > 0
+          ? actual.colorTemperature + ' K' : 'no Kelvin value';
+        say('Requested ' + value + ' K. Chrome reports ' + kelvin + ' and ' +
+          displaySetting(actual.whiteBalanceMode) + ' white balance.' + preferenceWarning);
+        return;
+      }
       const unconfirmed = Object.keys(requested).filter(key => {
         const value = requested[key];
         return typeof value === 'number'
@@ -1576,7 +1632,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'O', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'P', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1897,7 +1953,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'O', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'P', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
