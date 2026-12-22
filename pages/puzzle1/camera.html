@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (R)</title>
+<title>Camera diagnostics (S)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (R)</h1>
+<h1>Camera diagnostics (S)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -676,15 +676,15 @@
   }
 
   async function requestWhiteBalanceTemperature(active, kelvin) {
-    const previous = active.getSettings().colorTemperature;
-    await applyCameraSettings(active, { whiteBalanceMode: 'manual', colorTemperature: kelvin });
-    const reported = active.getSettings();
-    const presetUnchanged = reported.colorTemperature === previous && Math.abs(previous - kelvin) > 300;
-    if (/Android/i.test(navigator.userAgent) && active.getCapabilities?.().whiteBalanceMode?.includes('continuous') &&
-        (reported.whiteBalanceMode !== 'manual' || !(reported.colorTemperature > 0) || presetUnchanged)) {
-      // Chromium's Android backend applies a Kelvin preset with automatic metering unlocked.
-      await applyCameraSettings(active, { whiteBalanceMode: 'continuous', colorTemperature: kelvin }, [], true);
+    if (/Android/i.test(navigator.userAgent) && active.getCapabilities?.().whiteBalanceMode?.includes('continuous')) {
+      // On Android, continuous clears AWB_LOCK and the Kelvin value then selects a fixed Camera2 preset.
+      try {
+        await applyCameraSettings(active, { whiteBalanceMode: 'continuous', colorTemperature: kelvin }, [], true);
+        const reported = active.getSettings();
+        if (reported.whiteBalanceMode === 'manual' && reported.colorTemperature > 0) return;
+      } catch { /* Try the standard manual request if this implementation rejects the preset path. */ }
     }
+    await applyCameraSettings(active, { whiteBalanceMode: 'manual', colorTemperature: kelvin });
   }
 
   async function holdCurrentFocus() {
@@ -716,19 +716,33 @@
     return brightness / (32 * 32);
   }
 
-  async function previewAfterExposureChange(preview, context) {
+  async function sampleFreshPreview(preview, context, measure = imageBrightness, settleMs = 0) {
     let previousTime = preview.currentTime;
-    let brightness, frames = 0;
-    const deadline = performance.now() + 2000;
-    while (performance.now() < deadline && frames < 3) {
+    let sample, frames = 0;
+    const start = performance.now();
+    while (performance.now() - start < 2000) {
       await new Promise(resolve => setTimeout(resolve, 50));
       if (preview.readyState < 2 || preview.currentTime === previousTime) continue;
       previousTime = preview.currentTime;
-      brightness = imageBrightness(context, preview);
+      sample = measure(context, preview);
       frames++;
+      if (frames >= 3 && performance.now() - start >= settleMs) break;
     }
-    if (!frames) throw new Error('The preview did not resume after the exposure change.');
-    return brightness;
+    if (!frames) throw new Error('The preview did not deliver a new frame.');
+    return sample;
+  }
+
+  function previewColour(context, preview) {
+    context.drawImage(preview, 0, 0, 32, 32);
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    let red = 0, green = 0, blue = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      red += pixels[i];
+      green += pixels[i + 1];
+      blue += pixels[i + 2];
+    }
+    const total = red + green + blue;
+    return total ? [red / total, green / total, blue / total] : null;
   }
 
   async function photoBrightness(context, blob) {
@@ -796,7 +810,7 @@
         throw new Error(locking ? 'The camera did not confirm the shutter and ISO lock.' : 'The camera did not confirm continuous auto exposure.');
       }
       if (locking && brightnessContext) {
-        const lockedPreview = await previewAfterExposureChange(preview, brightnessContext);
+        const lockedPreview = await sampleFreshPreview(preview, brightnessContext);
         if (exposureBrightnessChanged(previewBrightness, lockedPreview)) {
           throw new Error('Locking changed the preview brightness substantially.');
         }
@@ -805,7 +819,7 @@
           const before = await photoBrightness(brightnessContext, autoPhoto);
           const after = await photoBrightness(brightnessContext, lockedPhoto);
           if (exposureBrightnessChanged(before, after)) throw new Error('Locking changed the test photo brightness substantially.');
-          const resumedPreview = await previewAfterExposureChange(preview, brightnessContext);
+          const resumedPreview = await sampleFreshPreview(preview, brightnessContext);
           if (exposureBrightnessChanged(previewBrightness, resumedPreview) ||
               !exposureMatches(active.getSettings(), requested, available)) {
             throw new Error('The camera did not preserve the exposure lock after taking a photo.');
@@ -971,8 +985,24 @@
     }
     try {
       const previousKelvin = name === 'colorTemperature' ? active.getSettings().colorTemperature : undefined;
+      let previewResult = '';
       if (name === 'colorTemperature') {
+        const preview = byId('preview');
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        const before = context && preview.readyState >= 2 ? previewColour(context, preview) : null;
+        say('Hold the camera on the same scene while checking the white-balance change…');
         await requestWhiteBalanceTemperature(active, value);
+        if (before) {
+          const after = await sampleFreshPreview(preview, context, previewColour, 350).catch(() => null);
+          if (!after) previewResult = ' The preview colour change could not be checked.';
+          else if (Math.hypot(...after.map((channel, i) => channel - before[i])) < .012) {
+            previewResult = ' No clear colour change detected in the preview.';
+          } else {
+            previewResult = ' Preview colour changed.';
+          }
+        }
         whiteBalanceLockRequested = false;
       } else {
         await applyCameraSettings(active, requested);
@@ -992,7 +1022,7 @@
         say('Requested ' + value + ' K. Chrome reports ' + kelvin + ' and ' +
           displaySetting(actual.whiteBalanceMode) + ' white balance.' +
           (unconfirmed ? ' The Kelvin change could not be confirmed.' : unchanged ? ' The reported preset stayed the same.' : '') +
-          preferenceWarning);
+          previewResult + preferenceWarning);
         return;
       }
       const unconfirmed = Object.keys(requested).filter(key => {
@@ -1828,7 +1858,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'R', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'S', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -2151,7 +2181,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'R', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'S', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
