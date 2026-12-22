@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (P)</title>
+<title>Camera diagnostics (Q)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (P)</h1>
+<h1>Camera diagnostics (Q)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -231,6 +231,7 @@
   function stopCamera() {
     stopLocation();
     exposureLock = undefined;
+    whiteBalanceLockRequested = false;
     absolutePose = undefined;
     relativePose = undefined;
     relativeFrame = crypto.randomUUID();
@@ -258,6 +259,7 @@
   let preferredFocus;
   let preferredOptions = {};
   let exposureLock;
+  let whiteBalanceLockRequested = false;
 
   function gravityCalibration(deviceId) {
     if (deviceId && deviceId !== track?.getSettings().deviceId) {
@@ -339,11 +341,17 @@
     if (!supported.whiteBalanceMode && available.whiteBalanceMode?.includes('continuous')) {
       supported.whiteBalanceMode = 'continuous';
     }
+    const savedKelvin = supported.whiteBalanceMode === 'manual' ? supported.colorTemperature : undefined;
+    delete supported.colorTemperature;
+    if (savedKelvin !== undefined) delete supported.whiteBalanceMode;
     if (available.exposureMode?.includes('continuous')) {
       try { await applyCameraSettings(active, { exposureMode: 'continuous' }); } catch {}
     }
     if (Object.keys(supported).length) {
       try { await applyCameraSettings(active, supported); } catch {}
+    }
+    if (savedKelvin !== undefined) {
+      try { await requestWhiteBalanceTemperature(active, savedKelvin); } catch {}
     }
   }
 
@@ -464,47 +472,106 @@
   }
 
   function whiteBalanceControl(current, available) {
-    const row = document.createElement('div');
-    const label = document.createElement('label');
-    const input = document.createElement('input');
+    const row = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = 'White balance';
+    const mode = document.createElement('select');
+    mode.setAttribute('aria-label', 'White balance mode');
+    const temperature = document.createElement('input');
     const apply = document.createElement('button');
+    const lock = document.createElement('button');
+    const readout = document.createElement('p');
+    readout.id = 'whiteBalanceReadout';
     const range = available.colorTemperature;
     const auto = available.whiteBalanceMode?.includes('continuous');
-    const manual = available.whiteBalanceMode?.includes('manual') &&
-      Number.isFinite(range?.min) && Number.isFinite(range?.max);
-    const mode = preferredOptions.whiteBalanceMode ?? current.whiteBalanceMode;
-    const kelvin = preferredOptions.colorTemperature ?? current.colorTemperature;
-    input.type = 'text';
-    input.size = 10;
-    input.placeholder = auto && manual ? 'Auto or Kelvin' : auto ? 'Auto' : 'Kelvin';
-    if (mode === 'continuous') input.value = 'Auto';
-    if (mode === 'manual' && Number.isFinite(kelvin) && kelvin > 0) input.value = kelvin;
-    input.disabled = apply.disabled = !auto && !manual;
-    apply.type = 'button';
-    apply.textContent = 'Apply white balance';
-    apply.onclick = () => {
-      if (!track || byId('controls').disabled || input.disabled) return;
-      const value = input.value.trim();
-      if (auto && /^auto(?:matic)?$/i.test(value)) return applyControlValue(track, 'whiteBalanceMode', 'continuous');
-      const match = /^(\d+(?:\.\d+)?)\s*k?$/i.exec(value);
-      const temperature = match ? Number(match[1]) : NaN;
-      if (manual && temperature >= range.min && temperature <= range.max) {
-        return applyControlValue(track, 'colorTemperature', temperature);
+    const canLock = available.whiteBalanceMode?.includes('manual');
+    const manual = canLock && Number.isFinite(range?.min) && Number.isFinite(range?.max);
+    if (auto) mode.add(new Option('Auto', 'continuous'));
+    if (manual) mode.add(new Option('Manual', 'manual'));
+    mode.disabled = !mode.options.length;
+    const preferredMode = preferredOptions.whiteBalanceMode ?? current.whiteBalanceMode;
+    if ([...mode.options].some(option => option.value === preferredMode)) mode.value = preferredMode;
+    mode.onchange = () => {
+      temperature.disabled = apply.disabled = mode.value !== 'manual';
+      if (mode.value === 'continuous' && track && !byId('controls').disabled) {
+        applyControlValue(track, 'whiteBalanceMode', 'continuous');
       }
-      say(auto && manual ? 'Enter Auto or a value from ' + range.min + ' to ' + range.max + ' K.' :
-        auto ? 'This camera supports Auto white balance.' : 'Enter a value from ' + range.min + ' to ' + range.max + ' K.');
     };
-    input.addEventListener('keydown', event => {
+    const temperatureLabel = document.createElement('label');
+    temperatureLabel.append(' Temperature (K) ', temperature);
+    temperature.type = 'number';
+    temperature.step = 'any';
+    temperature.required = true;
+    if (manual) {
+      temperature.min = range.min;
+      temperature.max = range.max;
+      const kelvin = preferredOptions.colorTemperature ?? current.colorTemperature;
+      if (Number.isFinite(kelvin) && kelvin >= range.min && kelvin <= range.max) temperature.value = kelvin;
+    }
+    temperature.disabled = apply.disabled = !manual || mode.value !== 'manual';
+    apply.type = 'button';
+    apply.textContent = 'Set temperature';
+    apply.onclick = () => {
+      if (!track || byId('controls').disabled || apply.disabled || !temperature.reportValidity()) return;
+      applyControlValue(track, 'colorTemperature', temperature.valueAsNumber);
+    };
+    temperature.onkeydown = event => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
       apply.click();
-    });
-    const reportedTemperature = Number.isFinite(current.colorTemperature) && current.colorTemperature > 0
-      ? ', ' + current.colorTemperature + ' K' : '';
-    label.append('White balance (reported: ' + displaySetting(current.whiteBalanceMode) + reportedTemperature + ') ', input);
-    row.append(label, ' ', apply, manual ? ' Range ' + range.min + '–' + range.max + ' K' :
-      ' Chrome does not expose manual Kelvin control.');
+    };
+    lock.type = 'button';
+    lock.textContent = whiteBalanceLockRequested ? 'Resume auto' : 'Lock current';
+    lock.disabled = !auto || !canLock || (preferredMode === 'manual' && !whiteBalanceLockRequested);
+    lock.onclick = () => {
+      if (!track || byId('controls').disabled) return;
+      if (whiteBalanceLockRequested) applyControlValue(track, 'whiteBalanceMode', 'continuous');
+      else lockCurrentWhiteBalance(track);
+    };
+    row.append(legend, mode);
+    if (manual) row.append(temperatureLabel, apply, ' ' + range.min + '–' + range.max + ' K');
+    else row.append(' No manual Kelvin control reported.');
+    row.append(lock, readout);
+    updateWhiteBalanceReadout(current, readout);
     return row;
+  }
+
+  function updateWhiteBalanceReadout(settings, readout = byId('whiteBalanceReadout')) {
+    if (!readout) return;
+    const currentTemperature = Number.isFinite(settings.colorTemperature) && settings.colorTemperature > 0
+      ? settings.colorTemperature + ' K' : 'current Kelvin unavailable';
+    const reported = settings.whiteBalanceMode === 'continuous' ? 'Auto' : displaySetting(settings.whiteBalanceMode);
+    const status = 'Chrome reports ' + reported + ' · ' + currentTemperature + '.';
+    if (readout.textContent !== status) readout.textContent = status;
+  }
+
+  async function lockCurrentWhiteBalance(active) {
+    syncButtons(true);
+    try {
+      await applyCameraSettings(active, { whiteBalanceMode: 'manual' }, ['colorTemperature'], true);
+      whiteBalanceLockRequested = true;
+      say(active.getSettings().whiteBalanceMode === 'manual'
+        ? 'Chrome reports manual white balance after the lock request.'
+        : 'White-balance lock requested. Chrome cannot confirm the lock or its Kelvin value.');
+    } catch (error) {
+      say('Could not request white-balance lock. ' + error.message);
+    } finally {
+      buildControls();
+      report();
+      syncButtons();
+    }
+  }
+
+  async function requestWhiteBalanceTemperature(active, kelvin) {
+    const previous = active.getSettings().colorTemperature;
+    await applyCameraSettings(active, { whiteBalanceMode: 'manual', colorTemperature: kelvin });
+    const reported = active.getSettings();
+    const presetUnchanged = reported.colorTemperature === previous && Math.abs(previous - kelvin) > 300;
+    if (/Android/i.test(navigator.userAgent) && active.getCapabilities?.().whiteBalanceMode?.includes('continuous') &&
+        (reported.whiteBalanceMode !== 'manual' || !(reported.colorTemperature > 0) || presetUnchanged)) {
+      // Chromium's Android backend applies a Kelvin preset with automatic metering unlocked.
+      await applyCameraSettings(active, { whiteBalanceMode: 'continuous', colorTemperature: kelvin }, [], true);
+    }
   }
 
   async function holdCurrentFocus() {
@@ -655,7 +722,7 @@
   let cameraStarting = false;
   let cameraManuallyStopped = false;
   let checkingPreview = false;
-  async function startCamera(selected = camera.value) {
+  async function startCamera(selected = camera.value, releasePreviousCamera = false) {
     if (cameraStarting || session || smallRecording || buildingZip || document.hidden) return;
     cameraStarting = true;
     enableSensors();
@@ -663,6 +730,7 @@
     syncButtons(true);
     try {
       if (!media?.getUserMedia) throw new Error('Camera access requires a supported browser and a secure page.');
+      if (releasePreviousCamera) await new Promise(resolve => setTimeout(resolve, 200));
       stream = await media.getUserMedia({
         audio: false,
         video: {
@@ -760,7 +828,7 @@
       delete preferredOptions.colorTemperature;
       try { localStorage.setItem(optionsKey(active), JSON.stringify(preferredOptions)); } catch {}
       const heldExposure = Boolean(exposureLock);
-      await startCamera(active.getSettings().deviceId || camera.value);
+      await startCamera(active.getSettings().deviceId || camera.value, true);
       if (track?.getSettings().whiteBalanceMode === 'continuous') {
         say('Continuous auto white balance confirmed.' + (heldExposure ? ' Auto exposure resumed when the camera reopened.' : ''));
       } else if (track) {
@@ -784,7 +852,12 @@
       catch { preferenceWarning = ' This browser could not save the focus preference.'; }
     }
     try {
-      await applyCameraSettings(active, requested, [], name === 'colorTemperature');
+      if (name === 'colorTemperature') {
+        await requestWhiteBalanceTemperature(active, value);
+        whiteBalanceLockRequested = false;
+      } else {
+        await applyCameraSettings(active, requested);
+      }
       if (!name.startsWith('focus')) {
         Object.assign(preferredOptions, requested);
         if (requested.whiteBalanceMode && requested.whiteBalanceMode !== 'manual') delete preferredOptions.colorTemperature;
@@ -795,8 +868,10 @@
       if (name === 'colorTemperature') {
         const kelvin = Number.isFinite(actual.colorTemperature) && actual.colorTemperature > 0
           ? actual.colorTemperature + ' K' : 'no Kelvin value';
+        const unconfirmed = actual.whiteBalanceMode !== 'manual' || !(actual.colorTemperature > 0);
         say('Requested ' + value + ' K. Chrome reports ' + kelvin + ' and ' +
-          displaySetting(actual.whiteBalanceMode) + ' white balance.' + preferenceWarning);
+          displaySetting(actual.whiteBalanceMode) + ' white balance.' +
+          (unconfirmed ? ' The Kelvin change could not be confirmed.' : '') + preferenceWarning);
         return;
       }
       const unconfirmed = Object.keys(requested).filter(key => {
@@ -1632,7 +1707,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'P', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'Q', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1731,7 +1806,9 @@
       ? currentOrientation(photoPose.rotationFrame ?? photoPose.referenceFrame) : null;
     const current = live && (photoOrientation || currentOrientation(magneticFrame) || currentOrientation(relativeFrame));
     const lastDirection = photoOrientation ? rotateVector(photoPose.quaternionXYZW, [0, 0, photoPose.viewAxis ?? -1]) : null;
-    const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
+    const settings = track?.getSettings();
+    if (settings) updateWhiteBalanceReadout(settings);
+    const viewAxis = settings?.facingMode === 'user' ? 1 : -1;
     drawRotationGlobe(current, lastDirection, viewAxis);
     showLastPhotoDot(photoOrientation, lastDirection, viewAxis);
     if (live) scheduleHorizons();
@@ -1953,7 +2030,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'P', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'Q', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
