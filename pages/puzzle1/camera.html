@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (M)</title>
+<title>Camera diagnostics (N)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -14,8 +14,6 @@
   #rotationView { display: block; width: 100%; }
   .currentDirection { color: #155b98; }
   .lastDirection { color: #a85c00; }
-  #translationValues { font-variant-numeric: tabular-nums; white-space: pre-line; }
-  #translationStatus[data-lost] { color: #a32626; font-weight: 600; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   .previewFrame { position: relative; overflow: hidden; }
   .horizonLine { position: absolute; width: 300%; height: 1px;
@@ -38,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (M)</h1>
+<h1>Camera diagnostics (N)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -58,10 +56,6 @@
     <button id="shutter" disabled>Take photo now</button>
     <button id="record" disabled>Auto capture</button>
     <button id="recordSmall" disabled>Record low-resolution video</button>
-    <div aria-label="Estimated translation relative to the last photograph">
-      <div id="translationValues">X east —<br>Y north —<br>Z up —</div>
-      <div id="translationStatus" role="status">Start camera.</div>
-    </div>
   </div>
 </div>
 <div>
@@ -135,7 +129,7 @@
   let autoCapture = false;
   let lastShotAt = -Infinity;
   let devices = [];
-  let orientation = null, heading = null, motion = null;
+  let orientation = null, heading = null;
   let sensorSetup;
   let shotSamples;
   let locationWatch;
@@ -235,14 +229,9 @@
   function stopCamera() {
     stopLocation();
     exposureLock = undefined;
-    motionTrack = undefined;
-    motionTrackGap = undefined;
     absolutePose = undefined;
     relativePose = undefined;
     relativeFrame = crypto.randomUUID();
-    latestPoseMotion = undefined;
-    accelerationBias = [0, 0, 0];
-    lastUnsteadyMotion = -Infinity;
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
@@ -462,6 +451,41 @@
       Math.abs(actual[key] - requested[key]) <= Math.max(.00001, (available[key]?.step || 0) / 2));
   }
 
+  function imageBrightness(context, image) {
+    context.drawImage(image, 0, 0, 32, 32);
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    let brightness = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      brightness += .2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2];
+    }
+    return brightness / (32 * 32);
+  }
+
+  async function previewAfterExposureChange(preview, context) {
+    let previousTime = preview.currentTime;
+    let brightness, frames = 0;
+    const deadline = performance.now() + 2000;
+    while (performance.now() < deadline && frames < 3) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if (preview.readyState < 2 || preview.currentTime === previousTime) continue;
+      previousTime = preview.currentTime;
+      brightness = imageBrightness(context, preview);
+      frames++;
+    }
+    if (!frames) throw new Error('The preview did not resume after the exposure change.');
+    return brightness;
+  }
+
+  async function photoBrightness(context, blob) {
+    const image = await createImageBitmap(blob);
+    try { return imageBrightness(context, image); }
+    finally { image.close(); }
+  }
+
+  function exposureDarkened(before, after) {
+    return Number.isFinite(before) && after < before * .8 && before - after > 8;
+  }
+
   async function toggleExposure() {
     const active = track;
     if (!active || session || byId('controls').disabled) return;
@@ -473,6 +497,8 @@
     syncButtons(true);
     let applying = false;
     try {
+      let meter, brightnessContext, previewBrightness, autoPhoto;
+      const preview = byId('preview');
       if (locking) {
         const usable = (settings, key) => Number.isFinite(settings[key]) && settings[key] > 0 &&
           settings[key] >= available[key]?.min && settings[key] <= available[key]?.max;
@@ -480,11 +506,20 @@
         if (!keys.every(key => Number.isFinite(available[key]?.min) && Number.isFinite(available[key]?.max))) {
           throw new Error('This camera does not expose both shutter time and ISO controls to the browser.');
         }
-        let metered = current;
-        if (!keys.every(key => usable(metered, key)) && typeof ImageCapture !== 'undefined') {
-          say('Reading shutter time and ISO from a temporary metering photo…');
-          metered = await readJpegExposure(await new ImageCapture(active).takePhoto());
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        brightnessContext = canvas.getContext('2d', { willReadFrequently: true });
+        if (brightnessContext && preview.readyState >= 2) previewBrightness = imageBrightness(brightnessContext, preview);
+        let metered;
+        if (typeof ImageCapture !== 'undefined') {
+          say('Hold the camera on the same scene while checking exposure…');
+          try {
+            meter = new ImageCapture(active);
+            autoPhoto = await meter.takePhoto();
+            metered = await readJpegExposure(autoPhoto);
+          } catch { /* A camera may expose track settings without still-photo metadata. */ }
         }
+        if (!metered || !keys.every(key => usable(metered, key))) metered = current;
         if (!keys.every(key => usable(metered, key))) {
           throw new Error('No usable shutter time and ISO were available for the current exposure.');
         }
@@ -500,12 +535,38 @@
       if (!exposureMatches(actual, requested, available)) {
         throw new Error(locking ? 'The camera did not confirm the shutter and ISO lock.' : 'The camera did not confirm continuous auto exposure.');
       }
+      if (locking && brightnessContext) {
+        const lockedPreview = await previewAfterExposureChange(preview, brightnessContext);
+        if (exposureDarkened(previewBrightness, lockedPreview)) {
+          throw new Error('Locking made the preview substantially darker.');
+        }
+        if (meter && autoPhoto) {
+          const lockedPhoto = await meter.takePhoto();
+          const before = await photoBrightness(brightnessContext, autoPhoto);
+          const after = await photoBrightness(brightnessContext, lockedPhoto);
+          if (exposureDarkened(before, after)) throw new Error('Locking made the test photo substantially darker.');
+          const resumedPreview = await previewAfterExposureChange(preview, brightnessContext);
+          if (exposureDarkened(previewBrightness, resumedPreview) ||
+              !exposureMatches(active.getSettings(), requested, available)) {
+            throw new Error('The camera did not preserve the exposure lock after taking a photo.');
+          }
+        }
+      }
       exposureLock = locking ? requested : undefined;
       say(locking ? 'Shutter and ISO locked.' : 'Continuous auto exposure resumed.');
     } catch (error) {
       let message = error.message;
       if (applying) {
-        try { await active.applyConstraints(previous); }
+        try {
+          await active.applyConstraints(previous);
+          if (locking) {
+            if (active.getSettings().exposureMode !== 'continuous') {
+              await applyCameraSettings(active, { exposureMode: 'continuous' });
+            }
+            message += active.getSettings().exposureMode === 'continuous' ? ' Auto exposure restored.' :
+              ' The camera did not confirm that auto exposure resumed.';
+          }
+        }
         catch { message += ' Previous camera settings could not be restored.'; }
       }
       say(message);
@@ -765,7 +826,6 @@
 
   function summarizePhoto({ samples, ...photo }) {
     if (!samples) return photo;
-    const motion = samples.filter(sample => sample.kind === 'motion');
     const orientations = samples.filter(sample => sample.kind === 'orientation');
     const magnetic = samples.filter(sample => sample.kind === 'magnetometer');
     const shutterTime = Date.parse(photo.captureRequestedAt ?? photo.requestedAt);
@@ -773,9 +833,6 @@
       const distance = reading => Math.abs(Date.parse(reading.sampledAt) - shutterTime);
       return !best || distance(sample) < distance(best) ? sample : best;
     }, null);
-    const peak = values => values.length ? Math.max(...values) : null;
-    const magnitudes = (key, axes) => motion.map(reading => axes.map(axis => reading[key]?.[axis]))
-      .filter(values => values.every(Number.isFinite)).map(values => Math.hypot(...values));
     const angular = nearest(orientations.filter(reading => reading.absolute)) ?? nearest(orientations);
     let topEdgeBearingDegrees = null;
     if (angular?.absolute && Number.isFinite(angular.alpha) && Number.isFinite(angular.beta)) {
@@ -784,14 +841,7 @@
         topEdgeBearingDegrees = (360 - angular.alpha + (horizontal < 0 ? 180 : 0)) % 360;
       }
     }
-    return {
-      ...photo, accelerometer: nearest(motion), angular, topEdgeBearingDegrees, magnetic: nearest(magnetic),
-      movement: {
-        peakLinearAccelerationMetresPerSecondSquared: peak(magnitudes('acceleration', ['x', 'y', 'z'])),
-        peakRotationDegreesPerSecond: peak(magnitudes('rotationRate', ['alpha', 'beta', 'gamma'])),
-        motionSampleCount: motion.length
-      }
-    };
+    return { ...photo, angular, topEdgeBearingDegrees, magnetic: nearest(magnetic) };
   }
 
   async function savePhotoSet() {
@@ -1366,18 +1416,10 @@
     const motion = relativeMotion(previous, current);
     if (!motion) return 'First photo in the set.';
     const reference = 'From ' + motion.referencePhoto + '. ';
-    let rotation = 'Rotation unavailable. ';
-    if (motion.quaternionXYZW) {
-      const [x, y, z, w] = motion.quaternionXYZW;
-      const angle = 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180 / Math.PI;
-      rotation = 'Estimated rotation ' + angle.toFixed(1) + '\u00b0. ';
-    }
-    if (!motion.translationMetres) return reference + rotation + 'Translation unavailable' +
-      (motion.translationGap ? ' (' + motion.translationGap + ').' : ' across this tracking gap.');
-    const [x, y, z] = motion.trackingTranslationMetres;
-    const axes = motion.trackingReferenceFrame === magneticFrame ? ['east', 'north', 'up'] : ['local X', 'local Y', 'local Z'];
-    return reference + rotation + 'Translation ' + Math.hypot(x, y, z).toFixed(2) + ' m total (' +
-      [x, y, z].map((value, i) => value.toFixed(2) + ' m ' + axes[i]).join(', ') + ').';
+    if (!motion.quaternionXYZW) return reference + 'Rotation unavailable.';
+    const [x, y, z, w] = motion.quaternionXYZW;
+    const angle = 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180 / Math.PI;
+    return reference + 'Estimated rotation ' + angle.toFixed(1) + '\u00b0.';
   }
 
   function rotateVector([qx, qy, qz, w], [x, y, z]) {
@@ -1392,7 +1434,6 @@
     const to = current.pose;
     const referencePhoto = previous.filename;
     const result = { referencePhoto, continuous: false };
-    if (to?.translationGap && from?.originId !== to.originId) result.translationGap = to.translationGap;
     const rotationFrame = pose => pose.rotationFrame ?? pose.referenceFrame;
     if (!from?.quaternionXYZW || !to?.quaternionXYZW || rotationFrame(from) !== rotationFrame(to)) {
       return result;
@@ -1401,15 +1442,7 @@
     const [a, b, c, d] = to.quaternionXYZW;
     result.quaternionXYZW = [w * a - x * d - y * c + z * b,
       w * b + x * c - y * d - z * a, w * c - x * b + y * a - z * d, w * d + x * a + y * b + z * c];
-    if (!from.originId || from.originId !== to.originId || !from.positionMetres || !to.positionMetres) return result;
-    const displacement = to.positionMetres.map((value, i) => value - from.positionMetres[i]);
-    return {
-      ...result, continuous: true,
-      referenceFrame: 'previous photo device axes, rear camera along -Z',
-      translationMetres: rotateVector([-x, -y, -z, w], displacement),
-      trackingTranslationMetres: displacement,
-      trackingReferenceFrame: to.referenceFrame
-    };
+    return { ...result, continuous: true };
   }
 
   byId('downloadZip').onclick = async () => {
@@ -1439,7 +1472,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'M', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'N', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1515,15 +1548,6 @@
   let relativePose;
   let relativeFrame = crypto.randomUUID();
   const magneticFrame = 'east, magnetic north, up';
-  const motionGapMs = 500;
-  const stationaryHoldMs = 300;
-  const maxOnFootSpeedMetresPerSecond = 5;
-  const maxVerticalSpeedMetresPerSecond = 2.5;
-  let accelerationBias = [0, 0, 0];
-  let motionTrack;
-  let motionTrackGap;
-  let latestPoseMotion;
-  let lastUnsteadyMotion = -Infinity;
   const globePoints = [];
   for (let latitude = -90; latitude <= 90; latitude += 30) {
     const lat = latitude * Math.PI / 180;
@@ -1534,71 +1558,18 @@
     }
   }
 
-  function motionIsStill() {
-    return latestPoseMotion && performance.now() - latestPoseMotion.time < motionGapMs &&
-      latestPoseMotion.still;
-  }
-
-  function currentOrientationSample(time, frame, still) {
+  function currentOrientation(frame) {
     const sample = frame === magneticFrame ? absolutePose : frame === relativeFrame ? relativePose : undefined;
-    return sample && (time - sample.time < motionGapMs || (still && lastUnsteadyMotion <= sample.time))
-      ? sample : null;
-  }
-
-  function currentOrientation(time, frame, still) {
-    return currentOrientationSample(time, frame, still)?.quaternionXYZW ?? null;
-  }
-
-  function loseMotionTrack(reason) {
-    motionTrack = undefined;
-    motionTrackGap = reason;
-  }
-
-  function freshMotionTrack(time) {
-    if (motionTrack && time - motionTrack.time > motionGapMs) {
-      loseMotionTrack('motion or orientation samples stopped');
-    }
-    return motionTrack;
+    return sample?.quaternionXYZW ?? null;
   }
 
   function updatePoseDisplay() {
-    const time = performance.now();
-    const still = Boolean(motionIsStill());
     const last = captures.at(-1)?.photos.at(-1);
     const live = track?.readyState === 'live';
-    const active = live ? freshMotionTrack(time) : null;
-    let translation, status, lost = false;
-    if (!track) status = 'Start camera.';
-    else if (!live) { lost = true; status = 'Tracking lost · camera stream ended.'; }
-    else if (!last) status = active ? 'Take a reference photo.' : 'Hold still to start tracking.';
-    else {
-      const reference = last.pose;
-      const reason = !active ? motionTrackGap || 'waiting for a stationary start' :
-        active.originId !== reference?.originId ? motionTrackGap || 'last photo is outside this tracking run' : '';
-      lost = Boolean(reason);
-      if (lost) status = 'Tracking lost · ' + reason + (active ? '. Take a new reference photo.' : '.');
-      else {
-        translation = active.positionMetres.map((value, i) => value - reference.positionMetres[i]);
-        status = 'From ' + last.filename + '.';
-      }
-    }
-    const levelFrame = active?.rotationFrame ?? last?.pose?.rotationFrame;
-    const axes = !levelFrame || levelFrame === magneticFrame ? ['X east', 'Y north', 'Z up'] : ['X local', 'Y local', 'Z local'];
-    const values = axes.map((axis, i) => {
-      const value = translation?.[i];
-      return axis + ' ' + (Number.isFinite(value) ? (Math.abs(value) < .005 ? '0.00' : value.toFixed(2)) + ' m' : '—');
-    }).join('\n');
-    const readout = byId('translationValues');
-    if (readout.textContent !== values) readout.textContent = values;
-    const indicator = byId('translationStatus');
-    if (indicator.textContent !== status) indicator.textContent = status;
-    indicator.toggleAttribute('data-lost', lost);
-
     const photoPose = last?.pose;
     const photoOrientation = live && photoPose?.quaternionXYZW
-      ? currentOrientation(time, photoPose.rotationFrame ?? photoPose.referenceFrame, still) : null;
-    const current = live && (photoOrientation || currentOrientation(time, magneticFrame, still) ||
-      currentOrientation(time, relativeFrame, still));
+      ? currentOrientation(photoPose.rotationFrame ?? photoPose.referenceFrame) : null;
+    const current = live && (photoOrientation || currentOrientation(magneticFrame) || currentOrientation(relativeFrame));
     const lastDirection = photoOrientation ? rotateVector(photoPose.quaternionXYZW, [0, 0, photoPose.viewAxis ?? -1]) : null;
     const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
     drawRotationGlobe(current, lastDirection, viewAxis);
@@ -1689,7 +1660,7 @@
       horizonFrame = undefined;
       const live = track?.readyState === 'live' && !document.hidden;
       const projection = live && previewProjection(byId('preview'));
-      const orientation = projection && currentOrientation(performance.now(), magneticFrame, motionIsStill());
+      const orientation = projection && currentOrientation(magneticFrame);
       const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
       const placement = horizonPlacement(projection, orientation && horizonLine(orientation, viewAxis, gravityCalibration()));
       const line = byId('chromeLevelLine');
@@ -1757,93 +1728,6 @@
     ctx.globalAlpha = 1;
   }
 
-  function integratePose(reading) {
-    const time = performance.now();
-    const acceleration = ['x', 'y', 'z'].map(axis => reading.acceleration?.[axis]);
-    const rates = ['alpha', 'beta', 'gamma'].map(axis => reading.rotationRate?.[axis]);
-    const quiet = acceleration.every(Number.isFinite) && rates.every(Number.isFinite) &&
-      Math.hypot(...acceleration) < .35 && Math.hypot(...rates) < 5;
-    const previousWindow = latestPoseMotion && time - latestPoseMotion.time < motionGapMs
-      ? latestPoseMotion.quietWindow : null;
-    let quietWindow = null;
-    if (quiet) {
-      if (previousWindow && Math.hypot(...acceleration.map((value, i) => value - previousWindow.mean[i])) < .12) {
-        const count = Math.min(previousWindow.count + 1, 24);
-        const mean = previousWindow.mean.map((value, i) => value + (acceleration[i] - value) / count);
-        quietWindow = { since: previousWindow.since, count, mean };
-      } else {
-        quietWindow = { since: time, count: 1, mean: acceleration };
-      }
-    }
-    const still = Boolean(quietWindow && quietWindow.count >= 4 && time - quietWindow.since >= stationaryHoldMs);
-    latestPoseMotion = { time, still, quietWindow };
-    if (still) accelerationBias = quietWindow.mean;
-    if (!quiet) lastUnsteadyMotion = time;
-    const active = freshMotionTrack(time);
-    if (!active) {
-      if (!still) return;
-      const rotationFrame = currentOrientation(time, magneticFrame, still) ? magneticFrame : relativeFrame;
-      if (currentOrientation(time, rotationFrame, still)) {
-        motionTrack = { time, rotationFrame, originId: crypto.randomUUID(),
-          positionMetres: [0, 0, 0], velocity: [0, 0, 0] };
-      }
-      return;
-    }
-    const dt = (time - active.time) / 1000;
-    if (dt <= 0) return;
-    const quaternion = currentOrientation(time, active.rotationFrame, still);
-    if (!quaternion || !acceleration.every(Number.isFinite)) return;
-    active.time = time;
-    if (still) {
-      // Stop accumulated velocity drift without moving the position already displayed.
-      active.velocity.fill(0);
-      return;
-    }
-    const corrected = acceleration.map((value, i) => value - accelerationBias[i]);
-    const world = rotateVector(quaternion, corrected);
-    const nextVelocity = active.velocity.map((velocity, i) => velocity + world[i] * dt);
-    const [vx, vy, vz] = nextVelocity;
-    const level = active.rotationFrame === magneticFrame;
-    const speedWithinLimit = level
-      ? Math.hypot(vx, vy) <= maxOnFootSpeedMetresPerSecond && Math.abs(vz) <= maxVerticalSpeedMetresPerSecond
-      : Math.hypot(vx, vy, vz) <= maxOnFootSpeedMetresPerSecond;
-    if (!speedWithinLimit) {
-      loseMotionTrack('motion estimate exceeded the on-foot speed limit');
-      return;
-    }
-    for (let i = 0; i < 3; i++) {
-      active.positionMetres[i] += (active.velocity[i] + nextVelocity[i]) * dt / 2;
-    }
-    active.velocity = nextVelocity;
-  }
-
-  function estimatePhotoPose() {
-    const time = performance.now();
-    const still = Boolean(motionIsStill());
-    const active = freshMotionTrack(time);
-    if (still && active) active.velocity.fill(0);
-    const trackedOrientation = active && currentOrientation(time, active.rotationFrame, still);
-    const rotationFrame = trackedOrientation ? active.rotationFrame :
-      currentOrientation(time, magneticFrame, still) ? magneticFrame : relativeFrame;
-    const quaternionXYZW = currentOrientation(time, rotationFrame, still);
-    const previous = captures.at(-1)?.photos.at(-1);
-    let translationGap;
-    if (!trackedOrientation) translationGap = motionTrackGap || 'motion or orientation unavailable at the shutter';
-    else if (previous && previous.pose?.originId !== active.originId) {
-      translationGap = motionTrackGap || 'previous photo is outside this tracking run';
-    }
-    const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
-    return {
-      originId: trackedOrientation ? active.originId : null,
-      positionMetres: trackedOrientation ? [...active.positionMetres] : null,
-      quaternionXYZW, rotationFrame, translationGap, viewAxis,
-      referenceFrame: rotationFrame === magneticFrame ? magneticFrame : 'browser-relative orientation axes',
-      rotationConvention: 'device to world, rear camera along device -Z',
-      translationQuality: trackedOrientation ? 'estimated from bias-corrected acceleration with zero velocity at detected stops' : 'unavailable',
-      stationaryAtRequest: still
-    };
-  }
-
   function playShutterBeep() {
     if (beepContext?.state !== 'running') return;
     const at = beepContext.currentTime;
@@ -1909,7 +1793,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'M', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'N', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1934,16 +1818,13 @@
           pixels.drawImage(preview, 0, 0, canvas.width, canvas.height);
           frame = pixels.getImageData(0, 0, canvas.width, canvas.height).data;
         }
-        const rotation = motion?.rotationRate;
-        const turning = motion && Date.now() - Date.parse(motion.sampledAt) < 300 &&
-          Math.max(Math.abs(rotation?.alpha ?? 0), Math.abs(rotation?.beta ?? 0), Math.abs(rotation?.gamma ?? 0)) > 5;
         if (frame) {
-          const moved = turning || (reference && previewDifference(reference, frame) > 0.10);
+          const moved = reference && previewDifference(reference, frame) > 0.10;
           if (!reference || moved) {
             reference = frame;
             stableSince = time;
           }
-          if (heldFrame && (turning || previewDifference(heldFrame, frame) > 0.18)) {
+          if (heldFrame && previewDifference(heldFrame, frame) > 0.18) {
             motionSince ??= time;
             if (time - motionSince >= 150) {
               heldFrame = null;
@@ -1952,7 +1833,7 @@
             }
           } else motionSince = undefined;
         }
-        const stable = autoCapture && frame && !turning && !heldFrame && time - stableSince >= 500;
+        const stable = autoCapture && frame && !heldFrame && time - stableSince >= 500;
         if ((!stable && !manualShot) || time - lastShotAt < 1000) {
           await new Promise(resolve => setTimeout(resolve, 80));
           continue;
@@ -1965,16 +1846,21 @@
         const request = trigger === 'manual' ? manualRequest : undefined;
         if (request) manualRequest = undefined;
         const requestedAt = request?.at ?? now();
-        let estimate, captureRequestedAt, location, chromeOrientation, screenAngleDegrees;
+        let pose, captureRequestedAt, location, chromeOrientation, screenAngleDegrees;
         let attempts = 0;
         const takePhoto = () => {
           attempts++;
           lastShotAt = performance.now();
-          estimate = estimatePhotoPose();
-          const still = motionIsStill();
-          const sample = currentOrientationSample(lastShotAt, magneticFrame, still) ??
-            currentOrientationSample(lastShotAt, relativeFrame, still);
+          const sample = absolutePose ?? relativePose;
           chromeOrientation = sample?.reading ?? null;
+          const rotationFrame = chromeOrientation?.absolute ? magneticFrame : relativeFrame;
+          pose = {
+            quaternionXYZW: sample?.quaternionXYZW ?? null,
+            rotationFrame,
+            referenceFrame: chromeOrientation?.absolute ? magneticFrame : 'browser-relative orientation axes',
+            rotationConvention: 'device to world, rear camera along device -Z',
+            viewAxis: track.getSettings().facingMode === 'user' ? 1 : -1
+          };
           screenAngleDegrees = screen.orientation?.angle ?? 0;
           captureRequestedAt = now();
           location = latestLocation ? { ...latestLocation,
@@ -2011,7 +1897,7 @@
           } };
         }
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples, chromeOrientation, screenAngleDegrees, pose: estimate, cameraModel, exposure,
+          type: blob.type, location, samples, chromeOrientation, screenAngleDegrees, pose, cameraModel, exposure,
           sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
@@ -2075,7 +1961,7 @@
     }
     if (track && !document.hidden) {
       if ([event.alpha, event.beta, event.gamma].every(Number.isFinite)) {
-        const sample = { time: performance.now(), reading: orientation, quaternionXYZW: orientationQuaternion(orientation) };
+        const sample = { reading: orientation, quaternionXYZW: orientationQuaternion(orientation) };
         if (event.absolute) absolutePose = sample;
         else relativePose = sample;
       }
@@ -2182,46 +2068,34 @@
     manualRequest?.samples.push(entry);
   }
 
-  const axes = value => value ? { x: value.x, y: value.y, z: value.z } : null;
-  function readMotion(event) {
-    motion = {
-      acceleration: axes(event.acceleration), accelerationIncludingGravity: axes(event.accelerationIncludingGravity),
-      rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
-      intervalMs: event.interval, sampledAt: now()
-    };
-    if (track && !document.hidden) {
-      integratePose(motion);
-      scheduleHorizons();
-    }
-    logSensor('motion', motion);
-  }
-
   function enableSensors() {
     return sensorSetup ??= listenForSensors();
   }
 
   async function listenForSensors() {
     startMagnetometer();
-    const requests = [
-      [window.DeviceOrientationEvent, [['deviceorientation', readOrientation], ['deviceorientationabsolute', readOrientation]]],
-      [window.DeviceMotionEvent, [['devicemotion', readMotion]]]
-    ];
-    const results = await Promise.all(requests.map(async ([api, listeners]) => {
-      if (!api) return 'API unavailable';
-      try {
-        if (typeof api.requestPermission === 'function' && await api.requestPermission() !== 'granted') return 'Permission denied';
-        for (const [event, handler] of listeners) window.addEventListener(event, handler);
-        return 'Listening (null means no reading received)';
-      } catch (error) { return error.message; }
-    }));
-    byId('sensorStatus').textContent = 'Orientation: ' + results[0] + '. Motion: ' + results[1] + '.';
+    const status = byId('sensorStatus');
+    const api = window.DeviceOrientationEvent;
+    if (!api) {
+      status.textContent = 'Orientation: API unavailable.';
+      return;
+    }
+    try {
+      if (typeof api.requestPermission === 'function' && await api.requestPermission() !== 'granted') {
+        status.textContent = 'Orientation: Permission denied.';
+        return;
+      }
+      window.addEventListener('deviceorientation', readOrientation);
+      window.addEventListener('deviceorientationabsolute', readOrientation);
+      status.textContent = 'Orientation: Listening.';
+    } catch (error) {
+      status.textContent = 'Orientation: ' + error.message;
+    }
   }
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
-    if (motionTrack) loseMotionTrack('page went into the background');
-    absolutePose = relativePose = latestPoseMotion = undefined;
-    accelerationBias = [0, 0, 0];
+    absolutePose = relativePose = undefined;
     relativeFrame = crypto.randomUUID();
   });
 
