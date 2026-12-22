@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (J)</title>
+<title>Camera diagnostics (K)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -18,8 +18,15 @@
   #translationStatus[data-lost] { color: #a32626; font-weight: 600; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   .previewFrame { position: relative; overflow: hidden; }
-  #levelLine { position: absolute; left: 50%; top: 50%; width: 300%; height: 1px;
-    pointer-events: none; background: #fff; filter: drop-shadow(0 0 1px #000); }
+  .horizonLine { position: absolute; width: 300%; height: 2px;
+    pointer-events: none; filter: drop-shadow(0 0 1px #000); }
+  #chromeLevelLine { background: #54eaff; }
+  #levelLine { background: repeating-linear-gradient(to right, #ffbd60 0 8px, transparent 8px 16px); }
+  .horizonLegend { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin: .25rem 0;
+    font-size: .75rem; }
+  .horizonLegend span::before { content: ''; display: inline-block; width: 1rem;
+    margin-right: .25rem; vertical-align: middle; border-top: 2px solid #00778a; }
+  .horizonLegend span + span::before { border-top: 2px dashed #a85c00; }
   #lastPhotoDot { position: absolute; width: 12px; height: 12px; box-sizing: border-box;
     transform: translate(-50%, -50%); border: 2px solid white; border-radius: 50%;
     background: #e99524; box-shadow: 0 0 3px #222; pointer-events: none; }
@@ -36,14 +43,16 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (J)</h1>
+<h1>Camera diagnostics (K)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
       <video id="preview" width="640" height="480" autoplay muted playsinline></video>
-      <div id="levelLine" hidden aria-hidden="true"></div>
+      <div id="chromeLevelLine" class="horizonLine" hidden aria-hidden="true"></div>
+      <div id="levelLine" class="horizonLine" hidden aria-hidden="true"></div>
       <div id="lastPhotoDot" hidden aria-label="Last photo direction"></div>
     </div>
+    <div class="horizonLegend"><span>Chrome orientation</span><span>Accelerometer</span></div>
     <div class="poseViews">
       <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
       <figure class="rotationFigure">
@@ -229,6 +238,7 @@
     stream = track = null;
     byId('preview').srcObject = null;
     byId('levelLine').hidden = true;
+    byId('chromeLevelLine').hidden = true;
     drawNorth();
     clearInterval(poseDisplayTimer);
     updatePoseDisplay();
@@ -1371,7 +1381,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'J', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'K', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1531,6 +1541,7 @@
     const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
     drawRotationGlobe(current, lastDirection, viewAxis);
     showLastPhotoDot(photoOrientation, lastDirection, viewAxis);
+    if (live) scheduleHorizons();
   }
 
   const cameraModel = {
@@ -1584,6 +1595,40 @@
       dot.style.left = u + 'px';
       dot.style.top = v + 'px';
     }
+  }
+
+  let horizonFrame;
+  function scheduleHorizons() {
+    if (horizonFrame !== undefined) return;
+    horizonFrame = requestAnimationFrame(() => {
+      horizonFrame = undefined;
+      const live = track?.readyState === 'live' && !document.hidden;
+      const projection = live && previewProjection(byId('preview'));
+      const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
+      const orientation = projection && currentOrientation(performance.now(), magneticFrame, motionIsStill());
+      let chromeUp;
+      if (orientation) {
+        const [x, y, z, w] = orientation;
+        chromeUp = rotateVector([-x, -y, -z, w], [0, 0, 1]);
+      }
+      const raw = motion && Date.now() - Date.parse(motion.sampledAt) < motionGapMs
+        ? motion.accelerationIncludingGravity : null;
+      drawHorizon(byId('chromeLevelLine'), projection, viewAxis, chromeUp);
+      drawHorizon(byId('levelLine'), projection, viewAxis, raw && [raw.x, raw.y, raw.z]);
+    });
+  }
+
+  function drawHorizon(line, projection, viewAxis, up) {
+    const [x, y, z] = up ?? [];
+    const projectedUp = Math.hypot(x, y);
+    line.hidden = !projection || !Number.isFinite(z) ||
+      !(projectedUp > 0 && projectedUp >= .17 * Math.hypot(x, y, z));
+    if (line.hidden) return;
+    const [normalX, normalY] = rotateImageVector(-viewAxis * x, -y, projection.angle);
+    const offset = -projection.focalLength * z * viewAxis / (projectedUp * projectedUp);
+    line.style.left = projection.centreX + offset * normalX + 'px';
+    line.style.top = projection.centreY + offset * normalY + 'px';
+    line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(normalX, -normalY) + 'rad)';
   }
 
   function drawRotationGlobe(orientation, lastDirection, viewAxis) {
@@ -1761,7 +1806,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'J', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'K', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1921,7 +1966,10 @@
         if (event.absolute) absolutePose = sample;
         else relativePose = sample;
       }
-      if (event.absolute) drawNorth(event);
+      if (event.absolute) {
+        drawNorth(event);
+        scheduleHorizons();
+      }
     }
     if (orientation) logSensor('orientation', { ...orientation, heading, rearCamera: rearCameraDirection(event) });
   }
@@ -2028,20 +2076,10 @@
       rotationRate: event.rotationRate ? { alpha: event.rotationRate.alpha, beta: event.rotationRate.beta, gamma: event.rotationRate.gamma } : null,
       intervalMs: event.interval, sampledAt: now()
     };
-    const line = byId('levelLine');
-    const { x, y, z } = motion.accelerationIncludingGravity ?? {};
-    const projectedGravity = Math.hypot(x, y);
-    const projection = track && previewProjection(byId('preview'));
-    line.hidden = !projection || ![x, y, z].every(Number.isFinite) || projectedGravity < 1.7;
-    if (!line.hidden) {
-      const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
-      const [normalX, normalY] = rotateImageVector(-viewAxis * x, -y, projection.angle);
-      const offset = -projection.focalLength * z * viewAxis / (projectedGravity * projectedGravity);
-      line.style.left = projection.centreX + offset * normalX + 'px';
-      line.style.top = projection.centreY + offset * normalY + 'px';
-      line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(normalX, -normalY) + 'rad)';
+    if (track && !document.hidden) {
+      integratePose(motion);
+      scheduleHorizons();
     }
-    if (track && !document.hidden) integratePose(motion);
     logSensor('motion', motion);
   }
 
