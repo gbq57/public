@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (N)</title>
+<title>Camera diagnostics (O)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -36,7 +36,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (N)</h1>
+<h1>Camera diagnostics (O)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -135,6 +135,7 @@
   let locationWatch;
   let latestLocation;
   let poseDisplayTimer;
+  let previewRecoveryPending = false;
   const altitudeDatum = 'WGS 84 ellipsoid';
 
   function startLocation() {
@@ -224,6 +225,7 @@
     byId('downloadZip').disabled = editingPhotos || !zipName;
     byId('shutter').disabled = byId('record').disabled || Boolean(session?.stoppedAt);
     byId('record').textContent = recording ? 'Stop capture' : 'Auto capture';
+    if (!cameraBusy && previewRecoveryPending) queueMicrotask(recoverPreview);
   }
 
   function stopCamera() {
@@ -329,9 +331,13 @@
     for (const key of ['exposureCompensation', 'whiteBalanceMode', 'colorTemperature', 'zoom']) {
       const value = preferredOptions[key];
       const range = available[key];
+      if (key === 'colorTemperature' && preferredOptions.whiteBalanceMode !== 'manual') continue;
       if (Array.isArray(range) ? range.includes(value) : Number.isFinite(value) && value >= range?.min && value <= range?.max) {
         supported[key] = value;
       }
+    }
+    if (!supported.whiteBalanceMode && available.whiteBalanceMode?.includes('continuous')) {
+      supported.whiteBalanceMode = 'continuous';
     }
     if (available.exposureMode?.includes('continuous')) {
       try { await applyCameraSettings(active, { exposureMode: 'continuous' }); } catch {}
@@ -361,6 +367,7 @@
     const { advanced = [], ...original } = active.getConstraints();
     const replaced = new Set([...Object.keys(requested), ...clear]);
     if (requested.focusMode && requested.focusMode !== 'manual') replaced.add('focusDistance');
+    if (requested.whiteBalanceMode && requested.whiteBalanceMode !== 'manual') replaced.add('colorTemperature');
     if (requested.exposureMode && requested.exposureMode !== 'manual') {
       replaced.add('exposureTime');
       replaced.add('iso');
@@ -417,6 +424,7 @@
         if (key === 'exposureCompensation') {
           input.disabled = current.exposureMode !== 'continuous' || range.min === range.max;
         }
+        if (key === 'colorTemperature') input.disabled = current.whiteBalanceMode !== 'manual';
         const selected = preferred ?? value;
         if (Number.isFinite(selected) && selected >= range.min && selected <= range.max) input.value = selected;
         input.addEventListener('change', () => applyControl(input));
@@ -442,6 +450,25 @@
       ' ms, ISO ' + compact(current.iso) + '.' : ' Camera reports ' + displaySetting(current.exposureMode) + ' exposure.';
     exposure.append(toggle, toggle.disabled ? ' Exposure lock unavailable for this camera.' : status);
     panel.append(exposure);
+    if (available.focusMode?.includes('manual') && current.focusMode !== 'manual') {
+      const hold = document.createElement('button');
+      hold.type = 'button';
+      hold.textContent = 'Hold current focus';
+      hold.onclick = holdCurrentFocus;
+      panel.append(hold);
+    }
+  }
+
+  async function holdCurrentFocus() {
+    const active = track;
+    if (!active || byId('controls').disabled) return;
+    const { focusDistance } = active.getSettings();
+    const range = capabilities().focusDistance;
+    if (!(Number.isFinite(focusDistance) && focusDistance >= range?.min && focusDistance <= range?.max)) {
+      say('Chrome did not report the current focus distance. Select Manual and enter a focus distance if the camera supports it.');
+      return;
+    }
+    await applyControlValue(active, 'focusDistance', focusDistance);
   }
 
   function exposureMatches(actual, requested, available) {
@@ -577,9 +604,13 @@
     }
   }
 
-  byId('start').onclick = async () => {
+  let cameraStarting = false;
+  let cameraManuallyStopped = false;
+  let checkingPreview = false;
+  async function startCamera(selected = camera.value) {
+    if (cameraStarting || session || smallRecording || buildingZip || document.hidden) return;
+    cameraStarting = true;
     enableSensors();
-    const selected = camera.value;
     stopCamera();
     syncButtons(true);
     try {
@@ -593,6 +624,7 @@
       });
       [track] = stream.getVideoTracks();
       byId('preview').srcObject = stream;
+      byId('preview').play().catch(() => {});
       startLocation();
       updatePoseDisplay();
       poseDisplayTimer = setInterval(updatePoseDisplay, 100);
@@ -603,9 +635,62 @@
       await listCameras();
       say(typeof ImageCapture === 'undefined' ? 'This browser does not support still-photo capture.' : 'Camera ready.');
     } catch (error) { say(error.message); }
-    finally { report(); syncButtons(); }
+    finally { cameraStarting = false; report(); syncButtons(); }
+  }
+  byId('start').onclick = () => {
+    cameraManuallyStopped = false;
+    return startCamera();
   };
-  byId('stop').onclick = () => { stopCamera(); say('Camera stopped.'); };
+  byId('stop').onclick = () => {
+    cameraManuallyStopped = true;
+    stopCamera();
+    say('Camera stopped.');
+  };
+
+  function previewDeliversFrame(preview) {
+    return new Promise(resolve => {
+      const startTime = preview.currentTime;
+      const timeout = setTimeout(() => {
+        if (callback !== undefined) preview.cancelVideoFrameCallback(callback);
+        resolve(callback === undefined && preview.currentTime !== startTime && preview.readyState >= 2);
+      }, 1500);
+      const callback = preview.requestVideoFrameCallback?.(() => {
+        clearTimeout(timeout);
+        resolve(true);
+      });
+    });
+  }
+
+  async function recoverPreview() {
+    if (cameraManuallyStopped || document.hidden) {
+      previewRecoveryPending = false;
+      return;
+    }
+    if (cameraStarting || checkingPreview || byId('start').disabled) {
+      previewRecoveryPending = true;
+      return;
+    }
+    previewRecoveryPending = false;
+    const active = track;
+    const selected = active?.getSettings().deviceId || camera.value;
+    if (active?.readyState !== 'live') return startCamera(selected);
+    const preview = byId('preview');
+    checkingPreview = true;
+    let hasFrame;
+    try {
+      if (preview.srcObject !== stream) preview.srcObject = stream;
+      preview.play().catch(() => {});
+      hasFrame = await previewDeliversFrame(preview);
+    } finally {
+      checkingPreview = false;
+    }
+    if (!hasFrame && track === active && !cameraManuallyStopped && !document.hidden) {
+      if (byId('start').disabled) previewRecoveryPending = true;
+      else await startCamera(selected);
+    } else if (previewRecoveryPending && !byId('start').disabled) {
+      queueMicrotask(recoverPreview);
+    }
+  }
 
   async function applyControl(input) {
     const active = track;
@@ -615,7 +700,25 @@
       buildControls();
       return;
     }
-    const requested = { [input.name]: input.type === 'number' ? input.valueAsNumber : input.value };
+    await applyControlValue(active, input.name, input.type === 'number' ? input.valueAsNumber : input.value);
+  }
+
+  async function applyControlValue(active, name, value) {
+    const requested = { [name]: value };
+    if (requested.whiteBalanceMode === 'continuous') {
+      // Android Chrome can keep the previous Kelvin setting inside the camera session.
+      preferredOptions.whiteBalanceMode = 'continuous';
+      delete preferredOptions.colorTemperature;
+      try { localStorage.setItem(optionsKey(active), JSON.stringify(preferredOptions)); } catch {}
+      const heldExposure = Boolean(exposureLock);
+      await startCamera(active.getSettings().deviceId || camera.value);
+      if (track?.getSettings().whiteBalanceMode === 'continuous') {
+        say('Continuous auto white balance confirmed.' + (heldExposure ? ' Auto exposure resumed when the camera reopened.' : ''));
+      } else if (track) {
+        say('Chrome did not confirm continuous auto white balance.');
+      }
+      return;
+    }
     syncButtons(true);
     let preferenceWarning = '';
     if ('focusMode' in requested || 'focusDistance' in requested) {
@@ -633,8 +736,9 @@
     }
     try {
       await applyCameraSettings(active, requested);
-      if (!input.name.startsWith('focus')) {
-        preferredOptions[input.name] = requested[input.name];
+      if (!name.startsWith('focus')) {
+        preferredOptions[name] = requested[name];
+        if (requested.whiteBalanceMode && requested.whiteBalanceMode !== 'manual') delete preferredOptions.colorTemperature;
         try { localStorage.setItem(optionsKey(active), JSON.stringify(preferredOptions)); }
         catch { preferenceWarning = ' This browser could not save the preference.'; }
       }
@@ -1472,7 +1576,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'N', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'O', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1793,7 +1897,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'N', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'O', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -2094,10 +2198,14 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) return;
+    if (!document.hidden) {
+      recoverPreview();
+      return;
+    }
     absolutePose = relativePose = undefined;
     relativeFrame = crypto.randomUUID();
   });
+  window.addEventListener('pageshow', event => { if (event.persisted) recoverPreview(); });
 
 
   drawNorth();
@@ -2139,4 +2247,5 @@
       if (!button.disabled) return action();
     };
   }
+  recoverPreview();
 </script>
