@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (K)</title>
+<title>Camera diagnostics (L)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -18,15 +18,9 @@
   #translationStatus[data-lost] { color: #a32626; font-weight: 600; }
   .captureButtons { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
   .previewFrame { position: relative; overflow: hidden; }
-  .horizonLine { position: absolute; width: 300%; height: 2px;
-    pointer-events: none; filter: drop-shadow(0 0 1px #000); }
+  .horizonLine { position: absolute; width: 300%; height: 1px;
+    pointer-events: none; }
   #chromeLevelLine { background: #54eaff; }
-  #levelLine { background: repeating-linear-gradient(to right, #ffbd60 0 8px, transparent 8px 16px); }
-  .horizonLegend { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin: .25rem 0;
-    font-size: .75rem; }
-  .horizonLegend span::before { content: ''; display: inline-block; width: 1rem;
-    margin-right: .25rem; vertical-align: middle; border-top: 2px solid #00778a; }
-  .horizonLegend span + span::before { border-top: 2px dashed #a85c00; }
   #lastPhotoDot { position: absolute; width: 12px; height: 12px; box-sizing: border-box;
     transform: translate(-50%, -50%); border: 2px solid white; border-radius: 50%;
     background: #e99524; box-shadow: 0 0 3px #222; pointer-events: none; }
@@ -37,22 +31,21 @@
   #record, #shutter, #deletePhoto, #clearPhotos { border: 1px solid transparent; border-radius: .35rem; padding: .35rem .6rem; }
   #record:disabled, #shutter:disabled, #deletePhoto:disabled, #clearPhotos:disabled { opacity: .55; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eee; padding: .75rem; }
-  #photoViewport { overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
+  #photoViewport { position: relative; overflow: auto; max-height: 65vh; background: #eee; touch-action: pan-y; }
   #photoViewport.zoomed { touch-action: none; }
   #photoImage { display: block; user-select: none; }
+  #photoHorizon { position: absolute; top: 0; left: 0; pointer-events: none; }
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (K)</h1>
+<h1>Camera diagnostics (L)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
       <video id="preview" width="640" height="480" autoplay muted playsinline></video>
       <div id="chromeLevelLine" class="horizonLine" hidden aria-hidden="true"></div>
-      <div id="levelLine" class="horizonLine" hidden aria-hidden="true"></div>
       <div id="lastPhotoDot" hidden aria-label="Last photo direction"></div>
     </div>
-    <div class="horizonLegend"><span>Chrome orientation</span><span>Accelerometer</span></div>
     <div class="poseViews">
       <canvas id="northView" width="160" height="88" aria-label="Magnetic north and level horizon"></canvas>
       <figure class="rotationFigure">
@@ -101,7 +94,7 @@
   <button id="clearPhotos" disabled>Delete all photos</button>
   <p>Swipe to browse. Tap to zoom to 100%, then drag to pan. Tap again to fit.</p>
   <p id="photoLocation"></p>
-  <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"></div>
+  <div id="photoViewport"><img id="photoImage" alt="Captured photo" draggable="false"><canvas id="photoHorizon" aria-label="Chrome horizon at capture" hidden></canvas></div>
   <p id="photoMotion"></p>
 </section>
 <section>
@@ -237,7 +230,6 @@
     stream?.getTracks().forEach(item => item.stop());
     stream = track = null;
     byId('preview').srcObject = null;
-    byId('levelLine').hidden = true;
     byId('chromeLevelLine').hidden = true;
     drawNorth();
     clearInterval(poseDisplayTimer);
@@ -586,6 +578,8 @@
   let photoUrl;
   const photoSelect = byId('photoSelect');
   const photoImage = byId('photoImage');
+  const photoHorizon = byId('photoHorizon');
+  let selectedHorizon;
 
   const viewport = byId('photoViewport');
   let zoomed = false;
@@ -608,6 +602,8 @@
     const photo = exports.get(photoSelect.value);
     const photos = captures.flatMap(capture => capture.photos);
     const index = photos.findIndex(entry => entry.filename === photoSelect.value);
+    selectedHorizon = photos[index]?.horizon;
+    photoHorizon.hidden = true;
     const location = photos[index]?.location;
     byId('photoMotion').textContent = index < 0 ? '' : describePhotoMotion(photos[index - 1], photos[index]) +
       (photos[index].sharpness?.passed === false ? ' Sharp edges were not confirmed.' : '');
@@ -638,6 +634,8 @@
   }
 
   photoSelect.onchange = showPhoto;
+  photoImage.onload = updatePhotoHorizon;
+  new ResizeObserver(updatePhotoHorizon).observe(photoImage);
   viewport.onpointerdown = event => {
     if (!event.isPrimary || event.button !== 0) return;
     gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
@@ -1381,7 +1379,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'K', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'L', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1561,9 +1559,12 @@
   }
 
   function previewProjection(preview) {
-    const { videoWidth, videoHeight, clientWidth, clientHeight } = preview;
+    return imageProjection(preview.videoWidth, preview.videoHeight, preview.clientWidth, preview.clientHeight,
+      screen.orientation?.angle ?? 0);
+  }
+
+  function imageProjection(videoWidth, videoHeight, clientWidth, clientHeight, screenAngle) {
     if (!videoWidth || !videoHeight || !clientWidth || !clientHeight) return null;
-    const screenAngle = screen.orientation?.angle ?? 0;
     const landscape = videoWidth > videoHeight;
     const angle = landscape ? (screenAngle === 270 ? 270 : 90) : (screenAngle === 180 ? 180 : 0);
     const [portraitX, portraitY] = cameraModel.portraitOpticalCentreEdgeFractions;
@@ -1598,37 +1599,65 @@
   }
 
   let horizonFrame;
+  function chromeHorizon(time) {
+    const orientation = currentOrientation(time, magneticFrame, motionIsStill());
+    if (!orientation) return null;
+    const [qx, qy, qz, w] = orientation;
+    const upDeviceXYZ = rotateVector([-qx, -qy, -qz, w], [0, 0, 1]);
+    const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
+    const [x, y, z] = upDeviceXYZ;
+    return { source: 'Chrome absolute orientation', upDeviceXYZ,
+      lineInPortraitCameraRays: [-viewAxis * x, -y, viewAxis * z],
+      screenAngleDegrees: screen.orientation?.angle ?? 0 };
+  }
+
   function scheduleHorizons() {
     if (horizonFrame !== undefined) return;
     horizonFrame = requestAnimationFrame(() => {
       horizonFrame = undefined;
       const live = track?.readyState === 'live' && !document.hidden;
       const projection = live && previewProjection(byId('preview'));
-      const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
-      const orientation = projection && currentOrientation(performance.now(), magneticFrame, motionIsStill());
-      let chromeUp;
-      if (orientation) {
-        const [x, y, z, w] = orientation;
-        chromeUp = rotateVector([-x, -y, -z, w], [0, 0, 1]);
+      const horizon = projection && chromeHorizon(performance.now());
+      const placement = horizonPlacement(projection, horizon);
+      const line = byId('chromeLevelLine');
+      line.hidden = !placement;
+      if (placement) {
+        const { x, y, angle } = placement;
+        line.style.left = x + 'px';
+        line.style.top = y + 'px';
+        line.style.transform = 'translate(-50%, -50%) rotate(' + angle + 'rad)';
       }
-      const raw = motion && Date.now() - Date.parse(motion.sampledAt) < motionGapMs
-        ? motion.accelerationIncludingGravity : null;
-      drawHorizon(byId('chromeLevelLine'), projection, viewAxis, chromeUp);
-      drawHorizon(byId('levelLine'), projection, viewAxis, raw && [raw.x, raw.y, raw.z]);
     });
   }
 
-  function drawHorizon(line, projection, viewAxis, up) {
-    const [x, y, z] = up ?? [];
-    const projectedUp = Math.hypot(x, y);
-    line.hidden = !projection || !Number.isFinite(z) ||
-      !(projectedUp > 0 && projectedUp >= .17 * Math.hypot(x, y, z));
-    if (line.hidden) return;
-    const [normalX, normalY] = rotateImageVector(-viewAxis * x, -y, projection.angle);
-    const offset = -projection.focalLength * z * viewAxis / (projectedUp * projectedUp);
-    line.style.left = projection.centreX + offset * normalX + 'px';
-    line.style.top = projection.centreY + offset * normalY + 'px';
-    line.style.transform = 'translate(-50%, -50%) rotate(' + Math.atan2(normalX, -normalY) + 'rad)';
+  function horizonPlacement(projection, horizon) {
+    if (!projection || !horizon) return null;
+    const [a, b, c] = horizon.lineInPortraitCameraRays;
+    const projectedUp = Math.hypot(a, b);
+    if (projectedUp < .17 * Math.hypot(a, b, c)) return null;
+    const [normalX, normalY] = rotateImageVector(a, b, projection.angle);
+    const offset = -projection.focalLength * c / (projectedUp * projectedUp);
+    return { x: projection.centreX + offset * normalX, y: projection.centreY + offset * normalY,
+      angle: Math.atan2(normalX, -normalY) };
+  }
+
+  function updatePhotoHorizon() {
+    const { naturalWidth, naturalHeight, clientWidth, clientHeight } = photoImage;
+    const projection = selectedHorizon && imageProjection(naturalWidth, naturalHeight, clientWidth, clientHeight,
+      selectedHorizon.screenAngleDegrees);
+    const placement = horizonPlacement(projection, selectedHorizon);
+    photoHorizon.hidden = !placement;
+    if (!placement) return;
+    const { x, y, angle } = placement;
+    photoHorizon.width = clientWidth;
+    photoHorizon.height = clientHeight;
+    const ctx = photoHorizon.getContext('2d');
+    if (!ctx) return;
+    const reach = Math.hypot(clientWidth, clientHeight);
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#54eaff';
+    ctx.fillRect(-reach, -.5, 2 * reach, 1);
   }
 
   function drawRotationGlobe(orientation, lastDirection, viewAxis) {
@@ -1806,7 +1835,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'K', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'L', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1862,12 +1891,13 @@
         const request = trigger === 'manual' ? manualRequest : undefined;
         if (request) manualRequest = undefined;
         const requestedAt = request?.at ?? now();
-        let estimate, captureRequestedAt, location;
+        let estimate, captureRequestedAt, location, horizon;
         let attempts = 0;
         const takePhoto = () => {
           attempts++;
           lastShotAt = performance.now();
           estimate = estimatePhotoPose();
+          horizon = chromeHorizon(lastShotAt);
           captureRequestedAt = now();
           location = latestLocation ? { ...latestLocation,
             ageMs: Math.max(0, Date.parse(captureRequestedAt) - Date.parse(latestLocation.measuredAt)) } : null;
@@ -1903,7 +1933,7 @@
           } };
         }
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples, pose: estimate, cameraModel, exposure, sharpness: { passed: sharp, attempts } });
+          type: blob.type, location, samples, pose: estimate, cameraModel, horizon, exposure, sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
         if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
