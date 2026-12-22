@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (L)</title>
+<title>Camera diagnostics (M)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -38,7 +38,7 @@
   #smallPlaybackImage { display: block; max-width: 100%; height: auto; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (L)</h1>
+<h1>Camera diagnostics (M)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -80,6 +80,21 @@
   <p id="focusStatus" role="status"></p>
   <div id="settings"></div>
 </fieldset>
+</details>
+<details>
+  <summary>Lens calibration</summary>
+  <p id="lensCalibration"></p>
+</details>
+<details>
+  <summary>Gravity calibration</summary>
+  <fieldset id="gravityControls" disabled>
+    <legend>Camera alignment</legend>
+    <p>Rotate Chrome’s up direction about the fixed phone axes in this order. Positive angles follow the right-hand rule.</p>
+    <label>Screen-right correction (°) <input id="screenRightCorrection" type="number" min="-180" max="180" step="any" value="0" required></label>
+    <label>Screen-top correction (°) <input id="screenTopCorrection" type="number" min="-180" max="180" step="any" value="0" required></label>
+    <label>Out-of-screen correction (°) <input id="outOfScreenCorrection" type="number" min="-180" max="180" step="any" value="0" required></label>
+    <p id="gravityStatus" role="status"></p>
+  </fieldset>
 </details>
 <p id="captureStorage" role="status"></p>
 <p id="sensorStatus" hidden></p>
@@ -205,6 +220,7 @@
     camera.disabled = cameraBusy;
     byId('stop').disabled = cameraBusy || !track;
     byId('controls').disabled = cameraBusy || !track;
+    byId('gravityControls').disabled = cameraBusy || !track;
     byId('record').disabled = busy || buildingZip || restoringCapture || Boolean(smallRecording) || !track || typeof ImageCapture === 'undefined';
     byId('recordSmall').disabled = busy || recording || buildingZip || restoringCapture || !track;
     byId('recordSmall').textContent = smallRecording ? 'Stop and review video' : 'Record low-resolution video';
@@ -252,6 +268,46 @@
   let preferredOptions = {};
   let exposureLock;
 
+  function gravityCalibration(deviceId) {
+    if (deviceId && deviceId !== track?.getSettings().deviceId) {
+      try { return JSON.parse(localStorage.getItem('camera-options:' + deviceId))?.gravityCalibration; }
+      catch { return undefined; }
+    }
+    const saved = preferredOptions.gravityCalibration;
+    return {
+      screenRightDegrees: Number.isFinite(saved?.screenRightDegrees) ? saved.screenRightDegrees : 0,
+      screenTopDegrees: Number.isFinite(saved?.screenTopDegrees) ? saved.screenTopDegrees : 0,
+      outOfScreenDegrees: Number.isFinite(saved?.outOfScreenDegrees) ? saved.outOfScreenDegrees : 0
+    };
+  }
+
+  function showGravityCalibration() {
+    const calibration = gravityCalibration();
+    byId('screenRightCorrection').value = calibration.screenRightDegrees;
+    byId('screenTopCorrection').value = calibration.screenTopDegrees;
+    byId('outOfScreenCorrection').value = calibration.outOfScreenDegrees;
+    byId('gravityStatus').textContent = '';
+  }
+
+  function saveGravityCalibration() {
+    if (!track || byId('gravityControls').disabled) return;
+    const right = byId('screenRightCorrection');
+    const top = byId('screenTopCorrection');
+    const out = byId('outOfScreenCorrection');
+    if (!right.reportValidity() || !top.reportValidity() || !out.reportValidity()) return;
+    preferredOptions.gravityCalibration = {
+      screenRightDegrees: right.valueAsNumber, screenTopDegrees: top.valueAsNumber, outOfScreenDegrees: out.valueAsNumber
+    };
+    try {
+      localStorage.setItem(optionsKey(track), JSON.stringify(preferredOptions));
+      byId('gravityStatus').textContent = 'Correction saved for this camera.';
+    } catch {
+      byId('gravityStatus').textContent = 'Correction applied for this session. Browser storage is unavailable.';
+    }
+    scheduleHorizons();
+    updatePhotoHorizon();
+  }
+
   function showSavedSettings(active) {
     let focus = preferredFocus;
     let options = preferredOptions;
@@ -278,6 +334,7 @@
       localStorage.setItem('camera-last-device', id);
       preferredOptions = JSON.parse(localStorage.getItem(optionsKey(active))) ?? {};
     } catch {}
+    showGravityCalibration();
     const available = capabilities();
     const supported = {};
     for (const key of ['exposureCompensation', 'whiteBalanceMode', 'colorTemperature', 'zoom']) {
@@ -579,7 +636,8 @@
   const photoSelect = byId('photoSelect');
   const photoImage = byId('photoImage');
   const photoHorizon = byId('photoHorizon');
-  let selectedHorizon;
+  let selectedPhoto;
+  let selectedPhotoDeviceId;
 
   const viewport = byId('photoViewport');
   let zoomed = false;
@@ -602,7 +660,9 @@
     const photo = exports.get(photoSelect.value);
     const photos = captures.flatMap(capture => capture.photos);
     const index = photos.findIndex(entry => entry.filename === photoSelect.value);
-    selectedHorizon = photos[index]?.horizon;
+    selectedPhoto = photos[index];
+    selectedPhotoDeviceId = captures.find(capture => capture.photos.includes(selectedPhoto))
+      ?.camera?.activeCameraSettings?.deviceId;
     photoHorizon.hidden = true;
     const location = photos[index]?.location;
     byId('photoMotion').textContent = index < 0 ? '' : describePhotoMotion(photos[index - 1], photos[index]) +
@@ -1379,7 +1439,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'L', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'M', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1479,10 +1539,14 @@
       latestPoseMotion.still;
   }
 
-  function currentOrientation(time, frame, still) {
+  function currentOrientationSample(time, frame, still) {
     const sample = frame === magneticFrame ? absolutePose : frame === relativeFrame ? relativePose : undefined;
     return sample && (time - sample.time < motionGapMs || (still && lastUnsteadyMotion <= sample.time))
-      ? sample.quaternionXYZW : null;
+      ? sample : null;
+  }
+
+  function currentOrientation(time, frame, still) {
+    return currentOrientationSample(time, frame, still)?.quaternionXYZW ?? null;
   }
 
   function loseMotionTrack(reason) {
@@ -1599,16 +1663,24 @@
   }
 
   let horizonFrame;
-  function chromeHorizon(time) {
-    const orientation = currentOrientation(time, magneticFrame, motionIsStill());
-    if (!orientation) return null;
-    const [qx, qy, qz, w] = orientation;
-    const upDeviceXYZ = rotateVector([-qx, -qy, -qz, w], [0, 0, 1]);
-    const viewAxis = track.getSettings().facingMode === 'user' ? 1 : -1;
-    const [x, y, z] = upDeviceXYZ;
-    return { source: 'Chrome absolute orientation', upDeviceXYZ,
-      lineInPortraitCameraRays: [-viewAxis * x, -y, viewAxis * z],
-      screenAngleDegrees: screen.orientation?.angle ?? 0 };
+  function horizonLine([qx, qy, qz, w], viewAxis, calibration) {
+    let [x, y, z] = rotateVector([-qx, -qy, -qz, w], [0, 0, 1]);
+    const right = (calibration?.screenRightDegrees ?? 0) * Math.PI / 180;
+    const top = (calibration?.screenTopDegrees ?? 0) * Math.PI / 180;
+    const out = (calibration?.outOfScreenDegrees ?? 0) * Math.PI / 180;
+    [y, z] = [y * Math.cos(right) - z * Math.sin(right), y * Math.sin(right) + z * Math.cos(right)];
+    [x, z] = [x * Math.cos(top) + z * Math.sin(top), -x * Math.sin(top) + z * Math.cos(top)];
+    [x, y] = [x * Math.cos(out) - y * Math.sin(out), x * Math.sin(out) + y * Math.cos(out)];
+    return [-viewAxis * x, -y, viewAxis * z];
+  }
+
+  function photoHorizonFromOrientation(photo, deviceId) {
+    const reading = photo?.chromeOrientation;
+    if (!reading?.absolute) return null;
+    return {
+      lineInPortraitCameraRays: horizonLine(orientationQuaternion(reading), photo.pose?.viewAxis ?? -1, gravityCalibration(deviceId)),
+      screenAngleDegrees: photo.screenAngleDegrees ?? 0
+    };
   }
 
   function scheduleHorizons() {
@@ -1617,8 +1689,9 @@
       horizonFrame = undefined;
       const live = track?.readyState === 'live' && !document.hidden;
       const projection = live && previewProjection(byId('preview'));
-      const horizon = projection && chromeHorizon(performance.now());
-      const placement = horizonPlacement(projection, horizon);
+      const orientation = projection && currentOrientation(performance.now(), magneticFrame, motionIsStill());
+      const viewAxis = track?.getSettings().facingMode === 'user' ? 1 : -1;
+      const placement = horizonPlacement(projection, orientation && horizonLine(orientation, viewAxis, gravityCalibration()));
       const line = byId('chromeLevelLine');
       line.hidden = !placement;
       if (placement) {
@@ -1630,9 +1703,9 @@
     });
   }
 
-  function horizonPlacement(projection, horizon) {
-    if (!projection || !horizon) return null;
-    const [a, b, c] = horizon.lineInPortraitCameraRays;
+  function horizonPlacement(projection, coefficients) {
+    if (!projection || !coefficients) return null;
+    const [a, b, c] = coefficients;
     const projectedUp = Math.hypot(a, b);
     if (projectedUp < .17 * Math.hypot(a, b, c)) return null;
     const [normalX, normalY] = rotateImageVector(a, b, projection.angle);
@@ -1642,10 +1715,11 @@
   }
 
   function updatePhotoHorizon() {
+    const selectedHorizon = photoHorizonFromOrientation(selectedPhoto, selectedPhotoDeviceId);
     const { naturalWidth, naturalHeight, clientWidth, clientHeight } = photoImage;
     const projection = selectedHorizon && imageProjection(naturalWidth, naturalHeight, clientWidth, clientHeight,
       selectedHorizon.screenAngleDegrees);
-    const placement = horizonPlacement(projection, selectedHorizon);
+    const placement = horizonPlacement(projection, selectedHorizon?.lineInPortraitCameraRays);
     photoHorizon.hidden = !placement;
     if (!placement) return;
     const { x, y, angle } = placement;
@@ -1835,7 +1909,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'L', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'M', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1891,13 +1965,17 @@
         const request = trigger === 'manual' ? manualRequest : undefined;
         if (request) manualRequest = undefined;
         const requestedAt = request?.at ?? now();
-        let estimate, captureRequestedAt, location, horizon;
+        let estimate, captureRequestedAt, location, chromeOrientation, screenAngleDegrees;
         let attempts = 0;
         const takePhoto = () => {
           attempts++;
           lastShotAt = performance.now();
           estimate = estimatePhotoPose();
-          horizon = chromeHorizon(lastShotAt);
+          const still = motionIsStill();
+          const sample = currentOrientationSample(lastShotAt, magneticFrame, still) ??
+            currentOrientationSample(lastShotAt, relativeFrame, still);
+          chromeOrientation = sample?.reading ?? null;
+          screenAngleDegrees = screen.orientation?.angle ?? 0;
           captureRequestedAt = now();
           location = latestLocation ? { ...latestLocation,
             ageMs: Math.max(0, Date.parse(captureRequestedAt) - Date.parse(latestLocation.measuredAt)) } : null;
@@ -1933,7 +2011,8 @@
           } };
         }
         captureReport.photos.push({ filename, trigger, requestedAt, captureRequestedAt, completedAt, bytes: blob.size,
-          type: blob.type, location, samples, pose: estimate, cameraModel, horizon, exposure, sharpness: { passed: sharp, attempts } });
+          type: blob.type, location, samples, chromeOrientation, screenAngleDegrees, pose: estimate, cameraModel, exposure,
+          sharpness: { passed: sharp, attempts } });
         captureReport.photos[captureReport.photos.length - 1] = summarizePhoto(captureReport.photos.at(-1));
         downloadRequested = false;
         if (!await savePhotoSet()) throw new Error('The photo index could not be saved. Export the current set before leaving.');
@@ -1975,6 +2054,16 @@
     else startCapture(true);
   };
 
+  function orientationQuaternion({ alpha, beta, gamma }) {
+    const [a, b, g] = [alpha, beta, gamma].map(value => value * Math.PI / 360);
+    const [sa, sb, sg] = [Math.sin(a), Math.sin(b), Math.sin(g)];
+    const [ca, cb, cg] = [Math.cos(a), Math.cos(b), Math.cos(g)];
+    return [
+      ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
+      ca * sb * sg + sa * cb * cg, ca * cb * cg - sa * sb * sg
+    ];
+  }
+
   function readOrientation(event) {
     if ([event.alpha, event.beta, event.gamma].some(Number.isFinite)) {
       orientation = { alpha: event.alpha, beta: event.beta, gamma: event.gamma, absolute: event.absolute, sampledAt: now() };
@@ -1986,13 +2075,7 @@
     }
     if (track && !document.hidden) {
       if ([event.alpha, event.beta, event.gamma].every(Number.isFinite)) {
-        const [a, b, g] = [event.alpha, event.beta, event.gamma].map(value => value * Math.PI / 360);
-        const [sa, sb, sg] = [Math.sin(a), Math.sin(b), Math.sin(g)];
-        const [ca, cb, cg] = [Math.cos(a), Math.cos(b), Math.cos(g)];
-        const sample = { time: performance.now(), quaternionXYZW: [
-          ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
-          ca * sb * sg + sa * cb * cg, ca * cb * cg - sa * sb * sg
-        ] };
+        const sample = { time: performance.now(), reading: orientation, quaternionXYZW: orientationQuaternion(orientation) };
         if (event.absolute) absolutePose = sample;
         else relativePose = sample;
       }
@@ -2145,6 +2228,14 @@
 
   drawNorth();
   updatePoseDisplay();
+  const [lensCentreX, lensCentreY] = cameraModel.portraitOpticalCentreEdgeFractions;
+  byId('lensCalibration').textContent = 'Full, uncropped pinhole model. Focal length ' +
+    (100 * cameraModel.focalLengthLongDimensionFraction).toFixed(3) + '% of the long dimension. Portrait optical centre ' +
+    (100 * lensCentreX).toFixed(4) + '% from the left and ' + (100 * lensCentreY).toFixed(4) +
+    '% from the top. The optical centre rotates with the image.';
+  byId('screenRightCorrection').onchange = saveGravityCalibration;
+  byId('screenTopCorrection').onchange = saveGravityCalibration;
+  byId('outOfScreenCorrection').onchange = saveGravityCalibration;
   report();
   listCameras().then(report).catch(() => {});
   camera.onchange = () => showSavedSettings();
