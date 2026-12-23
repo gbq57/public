@@ -14,6 +14,7 @@ const epoch = get("epoch");
 const status = get("status");
 const output = get("output");
 const result = get("result");
+const mapLinks = get("map-links");
 const gridFile = get("grid-file");
 const gridStatus = get("grid-status");
 const removeGrid = get("remove-grid");
@@ -164,7 +165,7 @@ async function restoreGrid() {
       : "No saved grid could be loaded. Select the ZIP to use it in this browser.";
   } finally {
     gridFile.disabled = false;
-    conversionFields.disabled = !convert;
+    conversionFields.disabled = false;
     removeGrid.hidden = !saved;
   }
 }
@@ -193,7 +194,7 @@ gridFile.addEventListener("change", async () => {
   } finally {
     gridFile.value = "";
     gridFile.disabled = removeGrid.disabled = false;
-    conversionFields.disabled = !convert;
+    conversionFields.disabled = false;
     removeGrid.hidden = !saved;
   }
 });
@@ -211,7 +212,7 @@ removeGrid.addEventListener("click", async () => {
     gridStatus.textContent = "The browser could not remove the saved grid.";
   } finally {
     gridFile.disabled = removeGrid.disabled = false;
-    conversionFields.disabled = !convert;
+    conversionFields.disabled = false;
     removeGrid.hidden = !saved;
   }
 });
@@ -219,27 +220,44 @@ removeGrid.addEventListener("click", async () => {
 restoreGrid();
 form.addEventListener("submit", async event => {
   event.preventDefault();
-  if (!convert) return;
   clearResult();
   status.textContent = "Converting…";
   conversionFields.disabled = gridFile.disabled = removeGrid.disabled = true;
   try {
     const source = system.value;
     const date = epoch.value;
-    const { points, note } = await convert(
-      source, first.valueAsNumber, second.valueAsNumber, height.value ? height.valueAsNumber : null, date,
-    );
-    result.value = Object.keys(names).filter(key => key !== source).map(key => {
-      const [a, b, h] = points[key];
-      const grid = key === "grid";
-      const title = names[key] + (key === "wgs" ? " · " + date : "");
-      const position = grid ? `E ${a.toFixed(3)} m, N ${b.toFixed(3)} m`
-        : `Lat ${a.toFixed(9)}°, Lon ${b.toFixed(9)}°`;
-      const elevation = h === null ? "" : "\n" + h.toFixed(3) + (grid ? " m AOD" : " m ellipsoidal");
-      return title + "\n" + position + elevation;
-    }).join("\n\n");
+    const input = [first.valueAsNumber, second.valueAsNumber, height.value ? height.valueAsNumber : null];
+    if (!input.every(value => value === null || Number.isFinite(value))) {
+      throw new Error("Enter valid coordinates and height.");
+    }
+    if (source !== "grid" && (Math.abs(input[0]) > 90 || Math.abs(input[1]) > 180)) {
+      throw new Error("Latitude must be within ±90° and longitude within ±180°.");
+    }
+    let points = {};
+    let note = "Import the Ordnance Survey grid to convert between coordinate systems.";
+    if (convert) {
+      try {
+        ({ points, note } = await convert(source, ...input, date));
+      } catch (error) {
+        note = error.message;
+      }
+    }
+    points[source] = input;
+    result.value = [source, ...Object.keys(names).filter(key => key !== source && points[key])]
+      .map(key => {
+        const title = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
+        return [title, ...formatCoordinateResult(key, points[key])].join("\n");
+      }).join("\n\n");
     if (locationStatus.textContent.startsWith("Device location,")) {
       result.value += "\n\n" + locationStatus.textContent;
+    }
+    mapLinks.hidden = !points.wgs;
+    if (points.wgs) {
+      const [lat, lon] = points.wgs.slice(0, 2).map(value => value.toFixed(8));
+      const position = encodeURIComponent(`${lat},${lon}`);
+      get("google-map").href = `https://www.google.com/maps/search/?api=1&query=${position}`;
+      get("apple-map").href = `https://maps.apple.com/?ll=${position}&q=${position}`;
+      get("osm-map").href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;
     }
     output.hidden = false;
     status.textContent = note || "Conversion complete.";

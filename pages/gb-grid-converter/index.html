@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta G</title>
+  <title>GB Grid Converter · Beta H</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,7 +17,7 @@
 <body>
   <main>
     <header>
-      <span>Beta G</span>
+      <span>Beta H</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -43,7 +43,7 @@
       <div class="paste-controls">
         <label for="coordinate-paste">Paste coordinates</label>
         <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
-        <p id="paste-help">Use decimal degrees, degrees and minutes or seconds, eastings and northings, or a lettered grid reference.</p>
+      <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
         <div class="actions">
           <button type="button" id="read-coordinates" class="secondary">Read coordinates</button>
           <button type="button" id="swap-coordinates" class="secondary" hidden>Swap coordinates</button>
@@ -70,7 +70,12 @@
         <button type="button" class="secondary" id="copy">Copy results</button>
       </div>
       <label class="visually-hidden" for="result">Conversion results</label>
-      <textarea id="result" rows="8" readonly spellcheck="false"></textarea>
+      <textarea id="result" rows="16" readonly spellcheck="false"></textarea>
+      <nav id="map-links" aria-label="Open location on a map" class="actions" hidden>
+        <a id="google-map" target="_blank" rel="noopener noreferrer">Google Maps</a>
+        <a id="apple-map" target="_blank" rel="noopener noreferrer">Apple Maps</a>
+        <a id="osm-map" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
+      </nav>
     </section>
     <details>
       <summary>Transformation details and sources</summary>

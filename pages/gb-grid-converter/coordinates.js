@@ -1,4 +1,60 @@
+const coordinateNumber = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)";
+const mapPair = new RegExp(`^\\s*(${coordinateNumber})\\s*,\\s*(${coordinateNumber})\\s*$`);
+
+function readMapUrl(input) {
+  const link = input.match(/(?:https?:\/\/|(?:www\.|maps\.)?[\w.-]+\/)(?:[^\s<>"]+)/i);
+  if (!link) return null;
+  const address = link[0].replace(/[),.;]+$/, "");
+  const url = new URL(/^https?:\/\//i.test(address) ? address : "https://" + address);
+  const host = url.hostname.replace(/^www\./, "");
+  const query = url.searchParams;
+  const path = decodeURIComponent(url.pathname);
+  let provider, pin, centre;
+  if (/^(?:maps\.)?google\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2})$/.test(host)) {
+    provider = "Google Maps";
+    const embedded = [...path.matchAll(new RegExp(`!3d(${coordinateNumber})!4d(${coordinateNumber})`, "g"))];
+    const coordinates = new Set(embedded.map(match => match.slice(1, 3).join(",")));
+    pin = ["query", "q"].map(key => query.get(key)?.match(mapPair)).find(Boolean)
+      || path.match(/\/(?:place|search)\/([^/]+)/)?.[1].replaceAll("+", " ").match(mapPair);
+    if (!pin && coordinates.size === 1) pin = [...coordinates][0].match(mapPair);
+    if (!pin && coordinates.size > 1) throw new Error("This link contains several positions. Copy the coordinates of the pin you want.");
+    centre = path.match(new RegExp(`/@(${coordinateNumber}),(${coordinateNumber})(?:,|/|$)`))
+      || query.get("ll")?.match(mapPair);
+  } else if (host === "maps.apple.com") {
+    provider = "Apple Maps";
+    pin = ["coordinate", "sll", "q"].map(key => query.get(key)?.match(mapPair)).find(Boolean);
+    const legacy = query.get("ll")?.match(mapPair);
+    if (!pin && legacy && query.has("q")) pin = legacy;
+    centre = query.get("center")?.match(mapPair) || legacy;
+  } else if (host === "openstreetmap.org" || host === "osm.org") {
+    provider = "OpenStreetMap";
+    if (query.has("mlat") && query.has("mlon")) {
+      pin = `${query.get("mlat")},${query.get("mlon")}`.match(mapPair);
+    }
+    centre = url.hash.match(new RegExp(`^#map=[\\d.]+/(${coordinateNumber})/(${coordinateNumber})(?:&|$)`));
+  }
+
+  if (!pin && !centre) {
+    throw new Error("This link does not expose a coordinate pair. Open it and copy the pin’s latitude and longitude or the full map URL.");
+  }
+  const [first, second] = (pin || centre).slice(1, 3).map(Number);
+  if (!Number.isFinite(first) || !Number.isFinite(second) || Math.abs(first) > 90 || Math.abs(second) > 180) {
+    throw new Error("The map link contains an invalid latitude or longitude.");
+  }
+  return { system: "wgs", first, second, note: `${provider} ${pin ? "pin or search coordinates" : "map centre"} · WGS 84 (G2296) assumed.` };
+}
+
 function parseCoordinateText(input, system) {
+  const lines = input.trim().split(/\r?\n/).map(line => line.trim());
+  const copiedPairs = lines.filter(line => mapPair.test(line));
+  if (lines.length > 1 && copiedPairs.length === 1) {
+    const [first, second] = copiedPairs[0].match(mapPair).slice(1).map(Number);
+    if (Math.abs(first) <= 90 && Math.abs(second) <= 180) {
+      return { system, first, second, swappable: true };
+    }
+  }
+  const mapPoint = readMapUrl(input);
+  if (mapPoint) return mapPoint;
   const value = input.trim().toUpperCase().replaceAll("−", "-")
     .replace(/[′’]/g, "'").replace(/[″”]/g, '"');
   const reference = value.match(/^([A-HJ-Z]{2})\s*(\d{2,10}|\d{1,5}[\s,]+\d{1,5})$/);
@@ -20,7 +76,7 @@ function parseCoordinateText(input, system) {
       note: `Southwest corner of the ${size} m grid square.` };
   }
 
-  const number = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)";
+  const number = coordinateNumber;
   const gridLabels = new RegExp(`(EASTING|NORTHING|[EN])\\s*[:=]?\\s*(${number})(?:\\s*M\\b)?`, "g");
   const labelledGrid = [...value.matchAll(gridLabels)];
   if (labelledGrid.length === 2 && !value.replace(gridLabels, "").replace(/[\s,;]+/g, "")
@@ -85,4 +141,46 @@ function parseCoordinateText(input, system) {
   if (first.axis === "lon" || second.axis === "lat") [first, second] = [second, first];
   return { system: system === "grid" ? "wgs" : system, first: first.value, second: second.value,
     swappable: !first.axis && !second.axis };
+}
+
+function formatGridReferences(east, north) {
+  const e = Math.floor(east / 100000);
+  const n = Math.floor(north / 100000);
+  if (e < 0 || e > 6 || n < 0 || n > 12) return null;
+  const alphabet = "ABCDEFGHJKLMNOPQRSTUVWXYZ";
+  const letters = alphabet[(19 - n) - (19 - n) % 5 + Math.floor((e + 10) / 5)]
+    + alphabet[(19 - n) * 5 % 25 + e % 5];
+  return [2, 3, 4, 5].map(width => {
+    const local = value => String(Math.floor(value % 100000 / 10 ** (5 - width))).padStart(width, "0");
+    return `${letters} ${local(east)} ${local(north)}`;
+  });
+}
+
+function formatAngle(value, axis, seconds) {
+  const direction = value < 0 ? axis === "lat" ? "S" : "W" : axis === "lat" ? "N" : "E";
+  const scale = seconds ? 3600 : 60;
+  // Round before splitting the angle so 60 seconds/minutes carries correctly.
+  const units = Math.round(Math.abs(value) * scale * 10000);
+  const degrees = Math.floor(units / (scale * 10000));
+  const remainder = units % (scale * 10000);
+  if (!seconds) return `${degrees}° ${(remainder / 10000).toFixed(4)}′ ${direction}`;
+  return `${degrees}° ${Math.floor(remainder / 600000)}′ ${((remainder % 600000) / 10000).toFixed(4)}″ ${direction}`;
+}
+
+function formatCoordinateResult(system, [first, second, height]) {
+  if (system === "grid") {
+    const references = formatGridReferences(first, second);
+    return [
+      `E ${first.toFixed(3)} m, N ${second.toFixed(3)} m`,
+      ...(references ? references.map((ref, i) => `${ref} (${10 ** (3 - i)} m grid square)`) : []),
+      ...(height === null ? [] : [`Ordnance Datum Newlyn ${height.toFixed(3)} m AOD`]),
+    ];
+  }
+  return [
+    `Decimal degrees: ${first.toFixed(9)}, ${second.toFixed(9)}`,
+    `With hemisphere: ${Math.abs(first).toFixed(9)}° ${first < 0 ? "S" : "N"}, ${Math.abs(second).toFixed(9)}° ${second < 0 ? "W" : "E"}`,
+    `Decimal minutes: ${formatAngle(first, "lat", false)}, ${formatAngle(second, "lon", false)}`,
+    `Degrees, minutes and seconds: ${formatAngle(first, "lat", true)}, ${formatAngle(second, "lon", true)}`,
+    ...(height === null ? [] : [`Ellipsoidal height ${height.toFixed(3)} m`]),
+  ];
 }
