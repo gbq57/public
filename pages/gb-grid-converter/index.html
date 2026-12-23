@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta D</title>
+  <title>GB Grid Converter · Beta E</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -16,7 +16,7 @@
 <body>
   <main>
     <header>
-      <span>Beta D</span>
+      <span>Beta E</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -24,7 +24,7 @@
       <h2 id="grid-title">Ordnance Survey grid</h2>
       <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the official Developer Pack ZIP</a> directly from Ordnance Survey, then select that ZIP below.</p>
       <label for="grid-file">Import or replace grid</label>
-      <input id="grid-file" type="file">
+      <input id="grid-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
       <p id="grid-status" role="status">Checking for a saved grid…</p>
       <button id="remove-grid" type="button" class="secondary" hidden>Remove saved grid</button>
     </section>
