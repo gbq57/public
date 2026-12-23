@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "GB Grid Converter",
+  "short_name": "GB Grid",
+  "description": "Convert British National Grid, ETRS89 and dated WGS 84 coordinates.",
+  "lang": "en-GB",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#edf2ec",
+  "theme_color": "#15362d",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
