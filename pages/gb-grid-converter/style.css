@@ -43,7 +43,9 @@ textarea { font: .92rem/1.55 ui-monospace, Consolas, monospace; resize: vertical
 details { margin-top: 1.25rem; font-size: .9rem; }
 summary { cursor: pointer; font-weight: 650; }
 a { color: #21583e; }
-#status:empty, #location-status:empty { display: none; }
+#status:empty, #location-status:empty, #paste-status:empty { display: none; }
+.paste-controls { margin-top: 1rem; }
+#grid-setup { background: white; border: 1px solid #cad6cc; border-radius: .8rem; padding: 1rem; }
 #status { margin: .75rem 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 460px) {

@@ -1,9 +1,9 @@
 const cachePrefix = "gb-grid-converter-app-";
-const cacheName = cachePrefix + "beta-f-1";
+const cacheName = cachePrefix + "beta-g-1";
 const appUrl = new URL("./", self.location.href);
 const indexUrl = new URL("index.html", appUrl).href;
 const appFiles = [
-  "index.html", "style.css", "app.js", "converter.js", "grid.js",
+  "index.html", "style.css", "app.js", "converter.js", "grid.js", "coordinates.js",
   "manifest.webmanifest", "icon-192.png", "icon-512.png",
 ];
 const assetUrls = new Set(appFiles.map(file => new URL(file, appUrl).href));

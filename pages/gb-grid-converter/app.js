@@ -20,6 +20,10 @@ const removeGrid = get("remove-grid");
 const conversionFields = get("conversion-fields");
 const deviceLocation = get("device-location");
 const locationStatus = get("location-status");
+const coordinatePaste = get("coordinate-paste");
+const pasteStatus = get("paste-status");
+const swapCoordinates = get("swap-coordinates");
+const gridSetup = get("grid-setup");
 const names = {
   grid: "OSGB36 British National Grid",
   etrs: "ETRS89 (OS Net v2009)",
@@ -48,7 +52,40 @@ system.addEventListener("change", () => {
 });
 form.addEventListener("input", () => {
   locationStatus.textContent = "";
+  pasteStatus.textContent = "";
+  swapCoordinates.hidden = true;
   clearResult();
+});
+
+let pasteNote = "";
+function showPastedCoordinates() {
+  const grid = system.value === "grid";
+  pasteStatus.textContent = `Read as ${names[system.value]} · ${grid ? "E" : "Lat"} ${first.value}, ${grid ? "N" : "Lon"} ${second.value}.`
+    + (pasteNote ? " " + pasteNote : "");
+}
+
+get("read-coordinates").addEventListener("click", () => {
+  try {
+    const point = parseCoordinateText(coordinatePaste.value, system.value);
+    system.value = point.system;
+    first.value = String(point.first);
+    second.value = String(point.second);
+    height.value = "";
+    locationStatus.textContent = "";
+    pasteNote = point.note || "";
+    swapCoordinates.hidden = !point.swappable;
+    clearResult();
+    updateLabels();
+    showPastedCoordinates();
+  } catch (error) {
+    pasteStatus.textContent = error.message;
+  }
+});
+
+swapCoordinates.addEventListener("click", () => {
+  [first.value, second.value] = [second.value, first.value];
+  clearResult();
+  showPastedCoordinates();
 });
 
 deviceLocation.addEventListener("click", () => {
@@ -65,6 +102,8 @@ deviceLocation.addEventListener("click", () => {
     const { latitude, longitude, accuracy, altitude, altitudeAccuracy } = position.coords;
     const hasHeight = Number.isFinite(altitude);
     clearResult();
+    pasteStatus.textContent = "";
+    swapCoordinates.hidden = true;
     system.value = "wgs";
     first.value = String(latitude);
     second.value = String(longitude);
@@ -101,6 +140,16 @@ function showSavedGrid(persistent) {
     : "OSTN15/OSGM15 saved on this device. The browser may remove the saved copy.";
 }
 
+function placeGridSetup() {
+  if (saved) {
+    gridSetup.parentElement.append(gridSetup);
+    gridSetup.open = false;
+  } else {
+    form.before(gridSetup);
+    gridSetup.open = true;
+  }
+}
+
 async function restoreGrid() {
   gridFile.disabled = true;
   try {
@@ -108,6 +157,7 @@ async function restoreGrid() {
     convert = makeConverter(data);
     saved = true;
     showSavedGrid(await persistenceStatus());
+    placeGridSetup();
   } catch (error) {
     gridStatus.textContent = error.name === "NotFoundError"
       ? "Select the ZIP to install the grid."
@@ -134,6 +184,7 @@ gridFile.addEventListener("change", async () => {
       await saveGrid(data);
       saved = true;
       showSavedGrid(await persistence);
+      placeGridSetup();
     } catch {
       gridStatus.textContent = "Grid ready for this session. The browser could not save this copy.";
     }
@@ -155,6 +206,7 @@ removeGrid.addEventListener("click", async () => {
     convert = undefined;
     clearResult();
     gridStatus.textContent = "Saved grid removed. You can import the original ZIP again.";
+    placeGridSetup();
   } catch {
     gridStatus.textContent = "The browser could not remove the saved grid.";
   } finally {
