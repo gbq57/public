@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- For each publication, advance the release letter in the title, heading and report, wrapping Z to A. -->
-<title>Camera diagnostics (T)</title>
+<title>Camera diagnostics (U)</title>
 <style>
   body { font: 1rem system-ui; max-width: 54rem; margin: 1rem auto; padding: 0 1rem; }
   button, select, input { font: inherit; margin: .25rem; max-width: 100%; }
@@ -35,7 +35,7 @@
   #photoHorizon { position: absolute; top: 0; left: 0; pointer-events: none; }
   [hidden] { display: none; }
 </style>
-<h1>Camera diagnostics (T)</h1>
+<h1>Camera diagnostics (U)</h1>
 <div class="cameraBar">
   <div>
     <div class="previewFrame">
@@ -214,6 +214,7 @@
   function stopCamera() {
     stopLocation();
     exposureLock = undefined;
+    appExposure = undefined;
     whiteBalanceLockRequested = false;
     absolutePose = undefined;
     relativePose = undefined;
@@ -242,6 +243,7 @@
   let preferredFocus;
   let preferredOptions = {};
   let exposureLock;
+  let appExposure;
   let whiteBalanceLockRequested = false;
 
   function gravityCalibration(deviceId) {
@@ -438,26 +440,34 @@
     legend.textContent = 'Exposure';
     exposure.append(legend);
     const toggle = document.createElement('button');
-    const automatic = current.exposureMode === 'continuous';
+    const automatic = appExposure ? !exposureLock : current.exposureMode === 'continuous';
     toggle.type = 'button';
     toggle.textContent = automatic ? 'Lock exposure' : 'Return to Auto';
     toggle.disabled = !available.exposureMode?.includes('continuous') ||
       (automatic && !available.exposureMode.includes('manual'));
     toggle.addEventListener('click', toggleExposure);
     const lockConfirmed = exposureLock && exposureMatches(current, exposureLock, available);
-    const status = automatic ? ' Auto exposure.' : lockConfirmed ? ' Shutter priority locked.' :
+    const status = automatic ? (appExposure ? ' App auto exposure.' : ' Camera auto exposure.') : lockConfirmed ? ' Shutter priority locked.' :
       ' Camera reports ' + displaySetting(current.exposureMode) + ' exposure.';
     exposure.append(toggle, toggle.disabled ? ' Exposure lock unavailable for this camera.' : status);
+    if (supportsAppExposure(available)) {
+      const mode = document.createElement('button');
+      mode.type = 'button';
+      mode.textContent = appExposure ? 'Use camera auto' : 'Use app auto (experimental)';
+      mode.onclick = changeAppExposureMode;
+      exposure.append(mode);
+    }
     if (lockConfirmed) {
       exposure.append(manualExposureControl('exposureTime', current, available));
       exposure.append(manualExposureControl('iso', current, available));
     } else if (automatic) {
       const metered = document.createElement('div');
-      metered.textContent = 'Chrome reports shutter ' + exposureReading('exposureTime', current.exposureTime) +
-        ' · ISO ' + exposureReading('iso', current.iso) + '.';
+      metered.id = 'meteredExposure';
+      metered.textContent = meteredExposureText(current);
       exposure.append(metered);
     }
-    if (!lockConfirmed) exposure.append(exposureCompensationControl(current, available.exposureCompensation));
+    if (appExposure && automatic) exposure.append(appExposureTargetControl());
+    else if (!lockConfirmed) exposure.append(exposureCompensationControl(current, available.exposureCompensation));
     panel.append(exposure);
     if (available.focusMode?.includes('manual') && current.focusMode !== 'manual') {
       const hold = document.createElement('button');
@@ -497,6 +507,29 @@
           const ev = Math.max(range.min, Math.min(range.max, next / 3));
           applyControlValue(track, 'exposureCompensation', ev);
         }
+      };
+      row.append(button);
+    }
+    return row;
+  }
+
+  function meteredExposureText(settings) {
+    return 'Chrome reports shutter ' + exposureReading('exposureTime', settings.exposureTime) +
+      ' · ISO ' + exposureReading('iso', settings.iso) + '.';
+  }
+
+  function appExposureTargetControl() {
+    const row = document.createElement('div');
+    const target = appExposure.targetThirds;
+    row.append('Brightness target ' + (target > 0 ? '+' : '') + compact(target / 3) + ' EV ');
+    for (const direction of [-1, 1]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = direction < 0 ? '−⅓ EV' : '+⅓ EV';
+      button.disabled = Math.abs(target + direction) > 9;
+      button.onclick = () => {
+        appExposure.targetThirds += direction;
+        buildControls();
       };
       row.append(button);
     }
@@ -808,9 +841,148 @@
       Math.min(before, after) < Math.max(before, after) * .8 && Math.abs(before - after) > 8;
   }
 
+  function supportsAppExposure(available) {
+    return ['manual', 'continuous'].every(mode => available.exposureMode?.includes(mode)) &&
+      ['exposureTime', 'iso'].every(key => available[key]?.min > 0 && Number.isFinite(available[key].max)) &&
+      shutterChoices(available.exposureTime).length > 0;
+  }
+
+  function appExposurePair(exposure, available) {
+    const choices = shutterChoices(available.exposureTime);
+    const { min, max } = available.iso;
+    const shortest = choices.at(-1).exposureTime;
+    const longest = choices[0].exposureTime;
+    const bounded = Math.max(shortest * min, Math.min(longest * max, exposure));
+    let best, bestError = Infinity, bestDistance = Infinity;
+    for (const choice of choices) {
+      const idealIso = bounded / choice.exposureTime;
+      const error = Math.abs(Math.log2(idealIso / Math.max(min, Math.min(max, idealIso))));
+      const distance = Math.abs(Math.log2(choice.denominator / 50));
+      if (error < bestError || (error === bestError && distance < bestDistance)) {
+        best = choice;
+        bestError = error;
+        bestDistance = distance;
+      }
+    }
+    return {
+      denominator: best.denominator,
+      requested: { exposureMode: 'manual', exposureTime: best.exposureTime,
+        iso: supportedExposureValue(bounded / best.exposureTime, available.iso) }
+    };
+  }
+
+  async function applyAppExposure(active, requested, available) {
+    const previous = active.getConstraints();
+    try {
+      await applyCameraSettings(active, requested);
+      if (!exposureMatches(active.getSettings(), requested, available)) {
+        await applyCameraSettings(active, requested, [], true);
+      }
+      if (!exposureMatches(active.getSettings(), requested, available)) {
+        throw new Error('Chrome did not confirm the requested exposure.');
+      }
+    } catch (error) {
+      await active.applyConstraints(previous);
+      throw error;
+    }
+  }
+
+  async function changeAppExposureMode() {
+    const active = track;
+    const available = capabilities();
+    if (!active || byId('controls').disabled || !supportsAppExposure(available)) return;
+    syncButtons(true);
+    try {
+      if (appExposure) {
+        const requested = { exposureMode: 'continuous' };
+        const ev = preferredOptions.exposureCompensation;
+        if (Number.isFinite(ev) && ev >= available.exposureCompensation?.min && ev <= available.exposureCompensation?.max) {
+          requested.exposureCompensation = ev;
+        }
+        await applyAppExposure(active, requested, available);
+        appExposure = exposureLock = undefined;
+        say('Camera auto exposure resumed.');
+      } else {
+        const current = active.getSettings();
+        const exposure = current.exposureTime * current.iso;
+        const pair = appExposurePair(exposure > 0 ? exposure : (10000 / 50) * available.iso.min, available);
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) throw new Error('Preview metering is unavailable.');
+        await applyAppExposure(active, pair.requested, available);
+        appExposure = { ...pair, context, targetThirds: 0, sampleAt: performance.now() };
+        exposureLock = undefined;
+        say('App auto exposure is metering the preview.');
+      }
+    } catch (error) {
+      say('Could not switch exposure mode. ' + error.message);
+    } finally {
+      buildControls();
+      report();
+      syncButtons();
+    }
+  }
+
+  async function meterAppExposure(duringCapture = false) {
+    const state = appExposure;
+    const active = track;
+    const preview = byId('preview');
+    const time = performance.now();
+    if (!state || exposureLock || state.failed || !active || document.hidden ||
+        preview.readyState < 2 || preview.currentTime === state.previewTime ||
+        time - state.sampleAt < 500) return false;
+    state.sampleAt = time;
+    state.previewTime = preview.currentTime;
+    const available = capabilities();
+    const current = active.getSettings();
+    const baseline = exposureMatches(current, state.requested, available)
+      ? current : state.requested;
+    const brightness = Math.max(4, imageBrightness(state.context, preview));
+    const target = 110 * Math.pow(2, state.targetThirds / 6);
+    const error = 2 * Math.log2(target / brightness);
+    const correction = Math.abs(error) < .2 ? 0 : Math.max(-1, Math.min(1, error * .65));
+    const pair = appExposurePair(baseline.exposureTime * baseline.iso * Math.pow(2, correction), available);
+    if (exposureMatches(current, pair.requested, available)) return false;
+    if (!duringCapture) syncButtons(true);
+    try {
+      await applyAppExposure(active, pair.requested, available);
+      Object.assign(state, pair);
+      const readout = byId('meteredExposure');
+      if (readout) readout.textContent = meteredExposureText(active.getSettings());
+      return true;
+    } catch (error) {
+      state.failed = true;
+      say('App auto exposure paused. ' + error.message);
+      return false;
+    } finally {
+      if (!duringCapture) syncButtons();
+    }
+  }
+
+  setInterval(() => {
+    if (!session && !byId('controls').disabled) meterAppExposure();
+  }, 500);
+
   async function toggleExposure() {
     const active = track;
     if (!active || session || byId('controls').disabled) return;
+    if (appExposure) {
+      if (exposureLock) {
+        const { denominator, exposureMode, exposureTime, iso } = exposureLock;
+        Object.assign(appExposure, { denominator, requested: { exposureMode, exposureTime, iso },
+          failed: false, sampleAt: performance.now() });
+        exposureLock = undefined;
+        say('App auto exposure resumed.');
+      } else if (exposureMatches(active.getSettings(), appExposure.requested, capabilities())) {
+        exposureLock = { ...appExposure.requested, denominator: appExposure.denominator };
+        say('Exposure locked at 1/' + exposureLock.denominator + ' s, ISO ' + active.getSettings().iso + '.');
+      } else {
+        say('Chrome did not confirm the current exposure for locking.');
+      }
+      buildControls();
+      return;
+    }
     const current = active.getSettings();
     const locking = current.exposureMode === 'continuous';
     const requested = { exposureMode: locking ? 'manual' : 'continuous' };
@@ -1610,7 +1782,7 @@
           yield { filename: file.filename, blob };
         }
         yield { filename: 'camera-session.json', blob: new Blob([
-          JSON.stringify({ release: 'T', photos: [...photos.values()] }, null, 2)
+          JSON.stringify({ release: 'U', photos: [...photos.values()] }, null, 2)
         ], { type: 'application/json' }) };
       }
       const zip = await buildZip(exportFiles());
@@ -1933,7 +2105,7 @@
 
     const startedAt = now();
     const captureReport = {
-      release: 'T', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
+      release: 'U', startedAt, camera: cameraReport(), preferredFocus, preferredOptions,
       photoCapabilities, requestedPhotoSize: photoSettings,
       sensorStatus: byId('sensorStatus').textContent, photos: []
     };
@@ -1941,7 +2113,7 @@
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 48;
     const pixels = canvas.getContext('2d', { willReadFrequently: true });
-    let reference, heldFrame, stableSince, motionSince, lastPreviewTime;
+    let reference, heldFrame, stableSince, motionSince, lastPreviewTime, refreshHeldFrame;
     autoCapture = automatic;
     manualShot = !automatic;
     session = captureReport;
@@ -1959,6 +2131,10 @@
           frame = pixels.getImageData(0, 0, canvas.width, canvas.height).data;
         }
         if (frame) {
+          if (refreshHeldFrame) {
+            heldFrame = frame;
+            refreshHeldFrame = false;
+          }
           const moved = reference && previewDifference(reference, frame) > 0.10;
           if (!reference || moved) {
             reference = frame;
@@ -1972,6 +2148,11 @@
               say('Waiting for the camera to settle...');
             }
           } else motionSince = undefined;
+          if (autoCapture && !manualShot && motionSince === undefined && await meterAppExposure(true)) {
+            reference = undefined;
+            refreshHeldFrame = Boolean(heldFrame);
+            continue;
+          }
         }
         const stable = autoCapture && frame && !heldFrame && time - stableSince >= 500;
         if ((!stable && !manualShot) || time - lastShotAt < 1000) {
@@ -1998,6 +2179,10 @@
             requestedFocus: structuredClone(preferredFocus ?? null),
             requestedOptions: structuredClone(preferredOptions),
             exposureLock: structuredClone(exposureLock ?? null),
+            appAutoExposure: appExposure && !exposureLock ? {
+              targetEV: appExposure.targetThirds / 3,
+              requested: { ...appExposure.requested, denominator: appExposure.denominator }
+            } : null,
             reportedSettings
           };
           const rotationFrame = chromeOrientation?.absolute ? magneticFrame : relativeFrame;
@@ -2036,9 +2221,10 @@
         if (!captureReport.photos.length) captures.push(captureReport);
         const sharp = await checkSharpness(blob).catch(() => false);
         let exposure;
-        if (cameraSettings.exposureLock) {
+        const requestedExposure = cameraSettings.exposureLock ?? cameraSettings.appAutoExposure?.requested;
+        if (requestedExposure) {
           const jpeg = blob.type === 'image/jpeg' ? await readJpegExposure(blob).catch(() => undefined) : undefined;
-          exposure = { requested: cameraSettings.exposureLock, jpeg: jpeg && {
+          exposure = { requested: requestedExposure, jpeg: jpeg && {
             shutterMilliseconds: Number.isFinite(jpeg.exposureTime) ? jpeg.exposureTime / 10 : null,
             iso: Number.isFinite(jpeg.iso) ? jpeg.iso : null
           } };
