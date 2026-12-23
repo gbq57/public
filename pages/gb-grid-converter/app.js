@@ -62,15 +62,19 @@ deviceLocation.addEventListener("click", () => {
     conversionFields.disabled = gridFile.disabled = removeGrid.disabled = false;
   }
   navigator.geolocation.getCurrentPosition(position => {
-    const { latitude, longitude, accuracy } = position.coords;
+    const { latitude, longitude, accuracy, altitude, altitudeAccuracy } = position.coords;
+    const hasHeight = Number.isFinite(altitude);
     clearResult();
     system.value = "wgs";
     first.value = String(latitude);
     second.value = String(longitude);
-    height.value = "";
+    height.value = hasHeight ? String(altitude) : "";
     epoch.value = new Date(position.timestamp).toISOString().slice(0, 10);
     updateLabels();
-    locationStatus.textContent = `Device location, reported accuracy ${Math.ceil(accuracy)} m. G2296 is assumed for this approximate conversion.`;
+    const heightStatus = !hasHeight ? "The device supplied no height."
+      : Number.isFinite(altitudeAccuracy) ? `Reported height accuracy ${Math.ceil(altitudeAccuracy)} m.`
+      : "The device supplied a height without an accuracy estimate.";
+    locationStatus.textContent = `Device location, reported horizontal accuracy ${Math.ceil(accuracy)} m. ${heightStatus} G2296 is assumed for this approximate conversion.`;
     unlock();
   }, error => {
     locationStatus.textContent = error.code === 1
