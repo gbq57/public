@@ -1,5 +1,5 @@
 const cachePrefix = "gb-grid-converter-app-";
-const cacheName = cachePrefix + "beta-n-2";
+const cacheName = cachePrefix + "beta-o-1";
 const appUrl = new URL("./", self.location.href);
 const indexUrl = new URL("index.html", appUrl).href;
 const appFiles = [

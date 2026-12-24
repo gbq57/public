@@ -235,10 +235,10 @@ function formatCoordinateResult(system, [first, second, height]) {
     ];
   }
   return [
-    `Decimal degrees: ${first.toFixed(9)}, ${second.toFixed(9)}`,
-    `With hemisphere: ${Math.abs(first).toFixed(9)}° ${first < 0 ? "S" : "N"}, ${Math.abs(second).toFixed(9)}° ${second < 0 ? "W" : "E"}`,
-    `Decimal minutes: ${formatAngle(first, "lat", false)}, ${formatAngle(second, "lon", false)}`,
-    `Degrees, minutes and seconds: ${formatAngle(first, "lat", true)}, ${formatAngle(second, "lon", true)}`,
+    `${first.toFixed(9)}, ${second.toFixed(9)}`,
+    `${Math.abs(first).toFixed(9)}° ${first < 0 ? "S" : "N"}, ${Math.abs(second).toFixed(9)}° ${second < 0 ? "W" : "E"}`,
+    `${formatAngle(first, "lat", false)}, ${formatAngle(second, "lon", false)}`,
+    `${formatAngle(first, "lat", true)}, ${formatAngle(second, "lon", true)}`,
     ...(height === null ? [] : [`Ellipsoidal height ${height.toFixed(3)} m`]),
   ];
 }

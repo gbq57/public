@@ -114,7 +114,7 @@ function renderSummary() {
     } else if (point) {
       const lines = formatCoordinateResult(key, point);
       const positions = key === "grid" ? lines.filter((line, index) => !index || line.endsWith("grid square)")) : lines.slice(0, 4);
-      field.value = (positions[format] ?? positions[0]).replace(/^[^:]+: /, "");
+      field.value = positions[format] ?? positions[0];
       if (point[2] !== null) field.value += "\n" + lines.at(-1);
     } else {
       field.value = "";
@@ -334,8 +334,7 @@ form.addEventListener("submit", async event => {
       const heading = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (European plate)" }[key];
       title.textContent = heading + (key === source ? " · input" : "");
       const lines = formatCoordinateResult(key, points[key])
-        .filter((line, index) => key === "grid" || index === 0 || index === 4)
-        .map(line => line.replace(/^[^:]+: /, "").replace(/ \(\d+ m grid square\)$/, ""));
+        .map(line => line.replace(/ \(\d+ m grid square\)$/, ""));
       result.append(title, "\n" + lines.join("\n"));
     }
     if (inputNote) result.append("\n\n" + inputNote);
