@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta K</title>
+  <title>GB Grid Converter · Beta L</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,7 +17,7 @@
 <body>
   <main>
     <header>
-      <span>Beta K</span>
+      <span>Beta L</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -31,6 +31,10 @@
           <label><input type="radio" id="prefer-etrs" name="geographic-system" value="etrs"> European (ETRS89)</label>
         </fieldset>
         <div class="fields">
+          <div><label for="survey-date-mode">Survey date</label>
+            <select id="survey-date-mode"><option value="today">Today</option><option value="earlier">Earlier date</option></select></div>
+          <div id="earlier-date-field" hidden><label for="epoch">Earlier survey date</label>
+            <input id="epoch" type="date" disabled></div>
           <div><label for="grid-format">OSGB36 output format</label>
             <select id="grid-format">
               <option value="0">Eastings and northings with labels</option>
@@ -44,6 +48,7 @@
           <div><label for="etrs-format">ETRS89 output format</label>
             <select id="etrs-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
         </div>
+        <p>A pasted report or device location uses its own date when available.</p>
         <button type="submit">Done</button>
       </form>
     </dialog>
@@ -71,7 +76,6 @@
       </div>
       <div class="fields">
         <div id="height-field" hidden><label for="height" id="height-label">Ellipsoidal height (m) · optional</label><input id="height" type="number" step="any" inputmode="decimal" disabled></div>
-        <div><label for="epoch" id="epoch-label">WGS 84 coordinate date</label><input id="epoch" type="date" required></div>
       </div>
       <p id="location-status" role="status"></p>
       </fieldset>

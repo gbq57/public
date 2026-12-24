@@ -9,6 +9,8 @@ const form = get("converter");
 const height = get("height");
 const heightField = get("height-field");
 const epoch = get("epoch");
+const dateMode = get("survey-date-mode");
+const earlierDateField = get("earlier-date-field");
 const status = get("status");
 const output = get("output");
 const result = get("result");
@@ -37,10 +39,31 @@ const names = {
   wgs: "WGS 84 (G2296)",
 };
 
+function localDate(daysAgo = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+function updateDateControls() {
+  epoch.max = localDate(1);
+  const earlier = dateMode.value === "earlier";
+  earlierDateField.hidden = epoch.disabled = !earlier;
+  epoch.required = earlier;
+}
+
+function preferredDate() {
+  return dateMode.value === "earlier" && epoch.value && epoch.validity.valid ? epoch.value : localDate();
+}
+
 try {
   const stored = JSON.parse(localStorage.getItem(preferenceKey));
   if (stored) {
     if (stored.input === "etrs") preferredEtrs.checked = true;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stored.surveyDate) && stored.surveyDate <= localDate(1)) {
+      epoch.value = stored.surveyDate;
+      dateMode.value = "earlier";
+    }
     for (const [key, field] of Object.entries(formats)) {
       if ([...field.options].some(option => option.value === stored[key + "Format"])) {
         field.value = stored[key + "Format"];
@@ -50,15 +73,21 @@ try {
 } catch {
   // Preferences still work for this session when browser storage is unavailable.
 }
+updateDateControls();
 const geographicPreference = () => preferredEtrs.checked ? "etrs" : "wgs";
 let lastGeographicPreference = geographicPreference();
 
-get("open-preferences").addEventListener("click", () => preferences.showModal());
-preferences.addEventListener("change", () => {
+get("open-preferences").addEventListener("click", () => {
+  updateDateControls();
+  preferences.showModal();
+});
+preferences.addEventListener("change", event => {
+  updateDateControls();
   const geographicSystem = geographicPreference();
   try {
     localStorage.setItem(preferenceKey, JSON.stringify({
       input: geographicSystem,
+      surveyDate: dateMode.value === "earlier" && epoch.validity.valid ? epoch.value : null,
       gridFormat: formats.grid.value, wgsFormat: formats.wgs.value, etrsFormat: formats.etrs.value,
     }));
   } catch {
@@ -67,7 +96,9 @@ preferences.addEventListener("change", () => {
   const changedSystem = lastGeographicPreference !== geographicSystem;
   lastGeographicPreference = geographicSystem;
   if (changedSystem && coordinatePaste.value.trim()) readPaste(false);
-  else if (latestPoints) renderSummary();
+  else if (inputPoint && !inputPoint.date && (event.target === dateMode || event.target === epoch)) {
+    form.requestSubmit();
+  } else if (latestPoints) renderSummary();
 });
 
 function renderSummary() {
@@ -91,10 +122,6 @@ function renderSummary() {
   }
 }
 
-const today = new Date();
-epoch.value = new Date(today.getTime() - today.getTimezoneOffset() * 60_000)
-  .toISOString().slice(0, 10);
-
 function clearResult() {
   output.hidden = fullOutput.hidden = true;
   latestPoints = undefined;
@@ -109,8 +136,6 @@ function updateLabels() {
   get("height-label").textContent = source === "grid" ? "Height (m above Ordnance Datum) · optional"
     : source === "etrs" ? "ETRS89 ellipsoidal height (m) · optional"
     : "WGS 84 ellipsoidal height (m) · optional";
-  get("epoch-label").textContent = source === "wgs" ? "WGS 84 input date"
-    : source ? "WGS 84 output date" : "WGS 84 coordinate date";
 }
 
 function readPaste(clearHeight = true) {
@@ -133,7 +158,6 @@ function readPaste(clearHeight = true) {
       if (!inRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
     }
     inputPoint = point;
-    if (point.date) epoch.value = point.date;
     updateLabels();
     form.requestSubmit();
   } catch (error) {
@@ -143,7 +167,6 @@ function readPaste(clearHeight = true) {
 }
 coordinatePaste.addEventListener("input", () => readPaste());
 height.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
-epoch.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
 
 deviceLocation.addEventListener("click", () => {
   if (!navigator.geolocation) {
@@ -163,8 +186,7 @@ deviceLocation.addEventListener("click", () => {
     coordinatePaste.value = "";
     height.value = "";
     inputPoint = { system: "wgs", first: latitude, second: longitude,
-      height: hasHeight ? altitude : undefined };
-    epoch.value = new Date(position.timestamp).toISOString().slice(0, 10);
+      height: hasHeight ? altitude : undefined, date: new Date(position.timestamp).toISOString().slice(0, 10) };
     updateLabels();
     const heightStatus = !hasHeight ? "The device supplied no height."
       : Number.isFinite(altitudeAccuracy) ? `Reported height accuracy ${Math.ceil(altitudeAccuracy)} m.`
@@ -282,7 +304,7 @@ form.addEventListener("submit", async event => {
   conversionFields.disabled = gridFile.disabled = removeGrid.disabled = true;
   try {
     const { system: source, first, second, note: inputNote } = inputPoint;
-    const date = epoch.value;
+    const date = inputPoint.date ?? preferredDate();
     const input = [first, second, inputPoint.height ?? (height.value ? height.valueAsNumber : null)];
     if (!input.every(value => value === null || Number.isFinite(value))) {
       throw new Error("Enter valid coordinates and height.");
