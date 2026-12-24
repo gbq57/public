@@ -331,8 +331,12 @@ form.addEventListener("submit", async event => {
     for (const key of ["grid", "wgs", "etrs"].filter(key => points[key])) {
       if (result.hasChildNodes()) result.append("\n\n");
       const title = document.createElement("strong");
-      title.textContent = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
-      result.append(title, "\n" + formatCoordinateResult(key, points[key]).join("\n"));
+      const heading = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (European plate)" }[key];
+      title.textContent = heading + (key === source ? " · input" : "");
+      const lines = formatCoordinateResult(key, points[key])
+        .filter((line, index) => key === "grid" || index === 0 || index === 4)
+        .map(line => line.replace(/^[^:]+: /, "").replace(/ \(\d+ m grid square\)$/, ""));
+      result.append(title, "\n" + lines.join("\n"));
     }
     if (inputNote) result.append("\n\n" + inputNote);
     if (locationStatus.textContent.startsWith("Device location,")) {
