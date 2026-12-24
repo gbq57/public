@@ -6,9 +6,6 @@ if ("serviceWorker" in navigator && ["https:", "http:"].includes(location.protoc
   });
 }
 const form = get("converter");
-const system = get("system");
-const first = get("first");
-const second = get("second");
 const height = get("height");
 const epoch = get("epoch");
 const status = get("status");
@@ -17,11 +14,11 @@ const result = get("result");
 const fullOutput = get("full-output");
 const summaryResults = get("summary-results");
 const preferences = get("preferences");
-const defaultInput = get("default-input");
-const showEtrs = get("show-etrs");
+const preferredEtrs = get("prefer-etrs");
 const formats = { grid: get("grid-format"), wgs: get("wgs-format"), etrs: get("etrs-format") };
 const preferenceKey = "gb-grid-converter-preferences";
 let latestPoints;
+let inputPoint;
 const mapLinks = get("map-links");
 const gridFile = get("grid-file");
 const gridStatus = get("grid-status");
@@ -31,7 +28,6 @@ const deviceLocation = get("device-location");
 const locationStatus = get("location-status");
 const coordinatePaste = get("coordinate-paste");
 const pasteStatus = get("paste-status");
-const swapCoordinates = get("swap-coordinates");
 const gridSetup = get("grid-setup");
 const names = {
   grid: "OSGB36 British National Grid",
@@ -42,8 +38,7 @@ const names = {
 try {
   const stored = JSON.parse(localStorage.getItem(preferenceKey));
   if (stored) {
-    if (["wgs", "etrs"].includes(stored.input)) defaultInput.value = stored.input;
-    showEtrs.checked = stored.etrs !== false;
+    if (stored.input === "etrs") preferredEtrs.checked = true;
     for (const [key, field] of Object.entries(formats)) {
       if ([...field.options].some(option => option.value === stored[key + "Format"])) {
         field.value = stored[key + "Format"];
@@ -53,38 +48,40 @@ try {
 } catch {
   // Preferences still work for this session when browser storage is unavailable.
 }
-system.value = defaultInput.value;
-updateLabels();
+const geographicPreference = () => preferredEtrs.checked ? "etrs" : "wgs";
+let lastGeographicPreference = geographicPreference();
 
 get("open-preferences").addEventListener("click", () => preferences.showModal());
 preferences.addEventListener("change", () => {
+  const geographicSystem = geographicPreference();
   try {
     localStorage.setItem(preferenceKey, JSON.stringify({
-      input: defaultInput.value, etrs: showEtrs.checked,
+      input: geographicSystem,
       gridFormat: formats.grid.value, wgsFormat: formats.wgs.value, etrsFormat: formats.etrs.value,
     }));
   } catch {
     // Leave the selected controls usable for the current session.
   }
-  if (!first.value && !second.value) {
-    system.value = defaultInput.value;
-    updateLabels();
-  }
-  if (latestPoints) renderSummary();
+  const changedSystem = lastGeographicPreference !== geographicSystem;
+  lastGeographicPreference = geographicSystem;
+  if (changedSystem && coordinatePaste.value.trim()) readPaste(false);
+  else if (latestPoints) renderSummary();
 });
 
 function renderSummary() {
   summaryResults.replaceChildren();
-  for (const key of ["grid", "wgs", "etrs"]) {
-    if (key === "etrs" && !showEtrs.checked) continue;
+  for (const key of ["grid", geographicPreference()]) {
     const title = document.createElement("dt");
     const value = document.createElement("dd");
     title.textContent = names[key];
     const point = latestPoints[key];
-    if (point) {
+    const format = Number(formats[key].value);
+    if (point && key === "grid" && (format === 5 || format === 6)) {
+      value.textContent = formatCompactGrid(point, format === 6);
+    } else if (point) {
       const lines = formatCoordinateResult(key, point);
       const positions = key === "grid" ? lines.filter((line, index) => !index || line.endsWith("grid square)")) : lines.slice(0, 4);
-      value.textContent = (positions[Number(formats[key].value)] ?? positions[0]).replace(/^[^:]+: /, "");
+      value.textContent = (positions[format] ?? positions[0]).replace(/^[^:]+: /, "");
       if (point[2] !== null) value.textContent += "\n" + lines.at(-1);
     } else {
       value.textContent = "Unavailable";
@@ -104,39 +101,20 @@ function clearResult() {
 }
 
 function updateLabels() {
-  const isGrid = system.value === "grid";
-  get("first-label").textContent = isGrid ? "Easting (m)" : "Latitude (°)";
-  get("second-label").textContent = isGrid ? "Northing (m)" : "Longitude (°)";
-  get("height-label").textContent = isGrid ? "Height (m AOD) · optional" : "Ellipsoidal height (m) · optional";
+  get("height-label").textContent = inputPoint?.system === "grid"
+    ? "Height (m AOD) · optional" : "Ellipsoidal height (m) · optional";
 }
 
-system.addEventListener("change", () => {
-  first.value = second.value = height.value = "";
-  updateLabels();
-});
-form.addEventListener("input", () => {
+function readPaste(clearHeight = true) {
+  clearResult();
+  inputPoint = undefined;
   locationStatus.textContent = "";
   pasteStatus.textContent = "";
-  swapCoordinates.hidden = true;
-  clearResult();
-});
-
-let pasteNote = "";
-function showPastedCoordinates() {
-  const grid = system.value === "grid";
-  pasteStatus.textContent = `Read as ${names[system.value]} · ${grid ? "E" : "Lat"} ${first.value}, ${grid ? "N" : "Lon"} ${second.value}.`
-    + (pasteNote ? " " + pasteNote : "");
-}
-
-coordinatePaste.addEventListener("input", event => {
-  event.stopPropagation();
-  clearResult();
-  pasteStatus.textContent = "";
-  swapCoordinates.hidden = true;
-  first.value = second.value = height.value = "";
+  if (clearHeight) height.value = "";
+  updateLabels();
   if (!coordinatePaste.value.trim()) return;
   try {
-    const point = parseCoordinateText(coordinatePaste.value, defaultInput.value);
+    const point = parseCoordinateText(coordinatePaste.value, geographicPreference());
     if (point.system !== "grid") {
       const inRegion = (lat, lon) => lat >= 48 && lat <= 62 && lon >= -11 && lon <= 6;
       if (point.swappable && inRegion(point.second, point.first)) {
@@ -144,28 +122,16 @@ coordinatePaste.addEventListener("input", event => {
       }
       if (!inRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
     }
-    system.value = point.system;
-    first.value = String(point.first);
-    second.value = String(point.second);
-    height.value = "";
-    locationStatus.textContent = "";
-    pasteNote = point.note || "";
-    swapCoordinates.hidden = !(point.system === "grid" && point.swappable);
-    clearResult();
+    inputPoint = point;
     updateLabels();
-    showPastedCoordinates();
     form.requestSubmit();
   } catch (error) {
     pasteStatus.textContent = error.message;
   }
-});
-
-swapCoordinates.addEventListener("click", () => {
-  [first.value, second.value] = [second.value, first.value];
-  clearResult();
-  showPastedCoordinates();
-  form.requestSubmit();
-});
+}
+coordinatePaste.addEventListener("input", () => readPaste());
+height.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
+epoch.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
 
 deviceLocation.addEventListener("click", () => {
   if (!navigator.geolocation) {
@@ -182,10 +148,8 @@ deviceLocation.addEventListener("click", () => {
     const hasHeight = Number.isFinite(altitude);
     clearResult();
     pasteStatus.textContent = "";
-    swapCoordinates.hidden = true;
-    system.value = "wgs";
-    first.value = String(latitude);
-    second.value = String(longitude);
+    coordinatePaste.value = "";
+    inputPoint = { system: "wgs", first: latitude, second: longitude };
     height.value = hasHeight ? String(altitude) : "";
     epoch.value = new Date(position.timestamp).toISOString().slice(0, 10);
     updateLabels();
@@ -222,7 +186,7 @@ function showSavedGrid(persistent) {
 
 function placeGridSetup() {
   if (saved) {
-    gridSetup.parentElement.append(gridSetup);
+    get("transformation-details").before(gridSetup);
     gridSetup.open = false;
   } else {
     form.before(gridSetup);
@@ -299,13 +263,14 @@ removeGrid.addEventListener("click", async () => {
 restoreGrid();
 form.addEventListener("submit", async event => {
   event.preventDefault();
+  if (!inputPoint) return;
   clearResult();
   status.textContent = "Converting…";
   conversionFields.disabled = gridFile.disabled = removeGrid.disabled = true;
   try {
-    const source = system.value;
+    const { system: source, first, second, note: inputNote } = inputPoint;
     const date = epoch.value;
-    const input = [first.valueAsNumber, second.valueAsNumber, height.value ? height.valueAsNumber : null];
+    const input = [first, second, height.value ? height.valueAsNumber : null];
     if (!input.every(value => value === null || Number.isFinite(value))) {
       throw new Error("Enter valid coordinates and height.");
     }
@@ -330,6 +295,7 @@ form.addEventListener("submit", async event => {
         const title = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
         return [title, ...formatCoordinateResult(key, points[key])].join("\n");
       }).join("\n\n");
+    if (inputNote) result.textContent += "\n\n" + inputNote;
     if (locationStatus.textContent.startsWith("Device location,")) {
       result.textContent += "\n\n" + locationStatus.textContent;
     }

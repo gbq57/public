@@ -53,7 +53,8 @@ a { color: #21583e; }
 #preferences { width: min(36rem, calc(100% - 2rem)); border: 0; border-radius: .8rem; }
 #preferences::backdrop { background: #17302288; }
 #preferences form { margin: 0; padding: .5rem; border: 0; }
-#show-etrs { width: auto; min-height: 0; margin: 0 .3rem .8rem 0; }
+#geographic-preference { margin-top: 1rem; }
+#geographic-preference input { width: auto; min-height: 0; margin: 0 .3rem 0 0; }
 #full-output { margin-top: 1rem; }
 #grid-setup { background: white; border: 1px solid #cad6cc; border-radius: .8rem; padding: 1rem; }
 #status { margin: .75rem 0; }

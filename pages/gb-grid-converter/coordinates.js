@@ -169,6 +169,12 @@ function formatAngle(value, axis, seconds) {
   return `${degrees}° ${Math.floor(remainder / 600000)}′ ${((remainder % 600000) / 10000).toFixed(4)}″ ${direction}`;
 }
 
+function formatCompactGrid([east, north, height], forCad) {
+  const values = [east.toFixed(3), north.toFixed(3)];
+  if (height !== null) values.push(height.toFixed(3) + (forCad ? "" : " AOD"));
+  return values.join(forCad ? "," : ", ");
+}
+
 function formatCoordinateResult(system, [first, second, height]) {
   if (system === "grid") {
     const references = formatGridReferences(first, second);
