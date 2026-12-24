@@ -14,6 +14,14 @@ const epoch = get("epoch");
 const status = get("status");
 const output = get("output");
 const result = get("result");
+const fullOutput = get("full-output");
+const summaryResults = get("summary-results");
+const preferences = get("preferences");
+const defaultInput = get("default-input");
+const showEtrs = get("show-etrs");
+const formats = { grid: get("grid-format"), wgs: get("wgs-format"), etrs: get("etrs-format") };
+const preferenceKey = "gb-grid-converter-preferences";
+let latestPoints;
 const mapLinks = get("map-links");
 const gridFile = get("grid-file");
 const gridStatus = get("grid-status");
@@ -31,12 +39,67 @@ const names = {
   wgs: "WGS 84 (G2296)",
 };
 
+try {
+  const stored = JSON.parse(localStorage.getItem(preferenceKey));
+  if (stored) {
+    if (["wgs", "etrs"].includes(stored.input)) defaultInput.value = stored.input;
+    showEtrs.checked = stored.etrs !== false;
+    for (const [key, field] of Object.entries(formats)) {
+      if ([...field.options].some(option => option.value === stored[key + "Format"])) {
+        field.value = stored[key + "Format"];
+      }
+    }
+  }
+} catch {
+  // Preferences still work for this session when browser storage is unavailable.
+}
+system.value = defaultInput.value;
+updateLabels();
+
+get("open-preferences").addEventListener("click", () => preferences.showModal());
+preferences.addEventListener("change", () => {
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify({
+      input: defaultInput.value, etrs: showEtrs.checked,
+      gridFormat: formats.grid.value, wgsFormat: formats.wgs.value, etrsFormat: formats.etrs.value,
+    }));
+  } catch {
+    // Leave the selected controls usable for the current session.
+  }
+  if (!first.value && !second.value) {
+    system.value = defaultInput.value;
+    updateLabels();
+  }
+  if (latestPoints) renderSummary();
+});
+
+function renderSummary() {
+  summaryResults.replaceChildren();
+  for (const key of ["grid", "wgs", "etrs"]) {
+    if (key === "etrs" && !showEtrs.checked) continue;
+    const title = document.createElement("dt");
+    const value = document.createElement("dd");
+    title.textContent = names[key];
+    const point = latestPoints[key];
+    if (point) {
+      const lines = formatCoordinateResult(key, point);
+      const positions = key === "grid" ? lines.filter((line, index) => !index || line.endsWith("grid square)")) : lines.slice(0, 4);
+      value.textContent = (positions[Number(formats[key].value)] ?? positions[0]).replace(/^[^:]+: /, "");
+      if (point[2] !== null) value.textContent += "\n" + lines.at(-1);
+    } else {
+      value.textContent = "Unavailable";
+    }
+    summaryResults.append(title, value);
+  }
+}
+
 const today = new Date();
 epoch.value = new Date(today.getTime() - today.getTimezoneOffset() * 60_000)
   .toISOString().slice(0, 10);
 
 function clearResult() {
-  output.hidden = true;
+  output.hidden = fullOutput.hidden = true;
+  latestPoints = undefined;
   status.textContent = "";
 }
 
@@ -65,19 +128,33 @@ function showPastedCoordinates() {
     + (pasteNote ? " " + pasteNote : "");
 }
 
-get("read-coordinates").addEventListener("click", () => {
+coordinatePaste.addEventListener("input", event => {
+  event.stopPropagation();
+  clearResult();
+  pasteStatus.textContent = "";
+  swapCoordinates.hidden = true;
+  first.value = second.value = height.value = "";
+  if (!coordinatePaste.value.trim()) return;
   try {
-    const point = parseCoordinateText(coordinatePaste.value, system.value);
+    const point = parseCoordinateText(coordinatePaste.value, defaultInput.value);
+    if (point.system !== "grid") {
+      const inRegion = (lat, lon) => lat >= 48 && lat <= 62 && lon >= -11 && lon <= 6;
+      if (point.swappable && inRegion(point.second, point.first)) {
+        [point.first, point.second] = [point.second, point.first];
+      }
+      if (!inRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
+    }
     system.value = point.system;
     first.value = String(point.first);
     second.value = String(point.second);
     height.value = "";
     locationStatus.textContent = "";
     pasteNote = point.note || "";
-    swapCoordinates.hidden = !point.swappable;
+    swapCoordinates.hidden = !(point.system === "grid" && point.swappable);
     clearResult();
     updateLabels();
     showPastedCoordinates();
+    form.requestSubmit();
   } catch (error) {
     pasteStatus.textContent = error.message;
   }
@@ -87,6 +164,7 @@ swapCoordinates.addEventListener("click", () => {
   [first.value, second.value] = [second.value, first.value];
   clearResult();
   showPastedCoordinates();
+  form.requestSubmit();
 });
 
 deviceLocation.addEventListener("click", () => {
@@ -116,6 +194,7 @@ deviceLocation.addEventListener("click", () => {
       : "The device supplied a height without an accuracy estimate.";
     locationStatus.textContent = `Device location, reported horizontal accuracy ${Math.ceil(accuracy)} m. ${heightStatus} G2296 is assumed for this approximate conversion.`;
     unlock();
+    form.requestSubmit();
   }, error => {
     locationStatus.textContent = error.code === 1
       ? "Location permission was denied. You can enter coordinates manually."
@@ -239,17 +318,20 @@ form.addEventListener("submit", async event => {
       try {
         ({ points, note } = await convert(source, ...input, date));
       } catch (error) {
+        if (/outside the OSTN15/i.test(error.message)) throw error;
         note = error.message;
       }
     }
     points[source] = input;
-    result.value = [source, ...Object.keys(names).filter(key => key !== source && points[key])]
+    latestPoints = points;
+    renderSummary();
+    result.textContent = ["grid", "wgs", "etrs"].filter(key => points[key])
       .map(key => {
         const title = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
         return [title, ...formatCoordinateResult(key, points[key])].join("\n");
       }).join("\n\n");
     if (locationStatus.textContent.startsWith("Device location,")) {
-      result.value += "\n\n" + locationStatus.textContent;
+      result.textContent += "\n\n" + locationStatus.textContent;
     }
     mapLinks.hidden = !points.wgs;
     if (points.wgs) {
@@ -259,7 +341,7 @@ form.addEventListener("submit", async event => {
       get("apple-map").href = `https://maps.apple.com/?ll=${position}&q=${position}`;
       get("osm-map").href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;
     }
-    output.hidden = false;
+    output.hidden = fullOutput.hidden = false;
     status.textContent = note || "Conversion complete.";
   } catch (error) {
     status.textContent = error.message;
@@ -270,11 +352,14 @@ form.addEventListener("submit", async event => {
 
 get("copy").addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(result.value);
+    await navigator.clipboard.writeText(result.textContent);
     status.textContent = "Results copied.";
   } catch {
-    result.focus();
-    result.select();
+    const range = document.createRange();
+    range.selectNodeContents(result);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
     status.textContent = "Results selected. Use your device’s copy command.";
   }
 });

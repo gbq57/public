@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta H</title>
+  <title>GB Grid Converter · Beta I</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,10 +17,28 @@
 <body>
   <main>
     <header>
-      <span>Beta H</span>
+      <span>Beta I</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
+    <button type="button" class="secondary" id="open-preferences">Preferences</button>
+    <dialog id="preferences" aria-labelledby="preferences-title">
+      <form method="dialog">
+        <h2 id="preferences-title">Preferences</h2>
+        <div class="fields">
+          <div><label for="default-input">Default geographic input</label>
+            <select id="default-input"><option value="wgs">GPS / WGS 84</option><option value="etrs">ETRS89</option></select></div>
+          <div><label for="grid-format">OSGB36 output format</label>
+            <select id="grid-format"><option value="0">Eastings and northings</option><option value="1">4-figure grid reference</option><option value="2">6-figure grid reference</option><option value="3">8-figure grid reference</option><option value="4">10-figure grid reference</option></select></div>
+          <div><label for="wgs-format">GPS / WGS 84 output format</label>
+            <select id="wgs-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
+          <div><label for="etrs-format">ETRS89 output format</label>
+            <select id="etrs-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
+        </div>
+        <label><input type="checkbox" id="show-etrs" checked> Show ETRS89 in the summary</label>
+        <button type="submit">Done</button>
+      </form>
+    </dialog>
     <details id="grid-setup" open>
       <summary>Ordnance Survey grid</summary>
       <p>Download the official ZIP in your browser, then select it to import the grid privately on this device.</p>
@@ -45,7 +63,6 @@
         <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
       <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
         <div class="actions">
-          <button type="button" id="read-coordinates" class="secondary">Read coordinates</button>
           <button type="button" id="swap-coordinates" class="secondary" hidden>Swap coordinates</button>
         </div>
         <p id="paste-status" role="status"></p>
@@ -69,8 +86,7 @@
         <h2 id="results-title">Results</h2>
         <button type="button" class="secondary" id="copy">Copy results</button>
       </div>
-      <label class="visually-hidden" for="result">Conversion results</label>
-      <textarea id="result" rows="16" readonly spellcheck="false"></textarea>
+      <dl id="summary-results"></dl>
       <nav id="map-links" aria-label="Open location on a map" class="actions" hidden>
         <a id="google-map" target="_blank" rel="noopener noreferrer">Google Maps</a>
         <a id="apple-map" target="_blank" rel="noopener noreferrer">Apple Maps</a>
@@ -86,6 +102,10 @@
       <p><a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain">OS projection formulas</a> · <a href="https://epsg.io/10608">EPSG 10608</a> · <a href="https://epsg.io/11066">EPSG 11066</a></p>
       <p>© Copyright and database rights Ordnance Survey Limited 2016, © Crown copyright and database rights Land &amp; Property Services 2016 and/or © Ordnance Survey Ireland, 2016. All rights reserved.</p>
     </details>
+    <section id="full-output" hidden aria-labelledby="full-output-title">
+      <h2 id="full-output-title">All coordinate formats</h2>
+      <pre id="result"></pre>
+    </section>
   </main>
 </body>
 </html>

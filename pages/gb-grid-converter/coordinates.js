@@ -105,7 +105,9 @@ function parseCoordinateText(input, system) {
 
   // Accept hemisphere letters on either side or Lat/Lon labels.
   const labelled = value.replaceAll(/\bLAT(?:ITUDE)?\s*[:=]?/g, "LAT ")
-    .replaceAll(/\b(?:LONGITUDE|LONG|LON|LNG)\s*[:=]?/g, "LON ");
+    .replaceAll(/\b(?:LONGITUDE|LONG|LON|LNG)\s*[:=]?/g, "LON ")
+    .replaceAll(/([+-]?\d+)\s+(\d+(?:\.\d+)?)(?:\s+(\d+(?:\.\d+)?))?(?=\s*[NSEW]\b)/g,
+      (_, d, m, s) => `${d}°${m}'${s === undefined ? "" : s + '"'}`);
   const angle = `${number}(?:\\s*°(?:\\s*${number}\\s*'(?:\\s*${number}\\s*")?)?)?`;
   const prefixPair = labelled.match(new RegExp(
     `^(LAT|LON|[NSEW])\\s*(${angle})[,;\\s]+(LAT|LON|[NSEW])\\s*(${angle})$`,
