@@ -7,12 +7,14 @@ if ("serviceWorker" in navigator && ["https:", "http:"].includes(location.protoc
 }
 const form = get("converter");
 const height = get("height");
+const heightField = get("height-field");
 const epoch = get("epoch");
 const status = get("status");
 const output = get("output");
 const result = get("result");
 const fullOutput = get("full-output");
-const summaryResults = get("summary-results");
+const gridResult = get("grid-result");
+const geographicResult = get("geographic-result");
 const preferences = get("preferences");
 const preferredEtrs = get("prefer-etrs");
 const formats = { grid: get("grid-format"), wgs: get("wgs-format"), etrs: get("etrs-format") };
@@ -69,24 +71,23 @@ preferences.addEventListener("change", () => {
 });
 
 function renderSummary() {
-  summaryResults.replaceChildren();
+  get("geographic-result-label").textContent = names[geographicPreference()];
   for (const key of ["grid", geographicPreference()]) {
-    const title = document.createElement("dt");
-    const value = document.createElement("dd");
-    title.textContent = names[key];
+    const field = key === "grid" ? gridResult : geographicResult;
     const point = latestPoints[key];
     const format = Number(formats[key].value);
     if (point && key === "grid" && (format === 5 || format === 6)) {
-      value.textContent = formatCompactGrid(point, format === 6);
+      field.value = formatCompactGrid(point, format === 6);
     } else if (point) {
       const lines = formatCoordinateResult(key, point);
       const positions = key === "grid" ? lines.filter((line, index) => !index || line.endsWith("grid square)")) : lines.slice(0, 4);
-      value.textContent = (positions[format] ?? positions[0]).replace(/^[^:]+: /, "");
-      if (point[2] !== null) value.textContent += "\n" + lines.at(-1);
+      field.value = (positions[format] ?? positions[0]).replace(/^[^:]+: /, "");
+      if (point[2] !== null) field.value += "\n" + lines.at(-1);
     } else {
-      value.textContent = "Unavailable";
+      field.value = "";
     }
-    summaryResults.append(title, value);
+    field.placeholder = point ? "" : "Unavailable";
+    get(key === "grid" ? "copy-grid-result" : "copy-geographic-result").disabled = !point;
   }
 }
 
@@ -101,8 +102,15 @@ function clearResult() {
 }
 
 function updateLabels() {
-  get("height-label").textContent = inputPoint?.system === "grid"
-    ? "Height (m AOD) · optional" : "Ellipsoidal height (m) · optional";
+  const source = inputPoint?.system;
+  const showManualHeight = !!inputPoint && inputPoint.height === undefined;
+  heightField.hidden = height.disabled = !showManualHeight;
+  if (!showManualHeight) height.value = "";
+  get("height-label").textContent = source === "grid" ? "Height (m above Ordnance Datum) · optional"
+    : source === "etrs" ? "ETRS89 ellipsoidal height (m) · optional"
+    : "WGS 84 ellipsoidal height (m) · optional";
+  get("epoch-label").textContent = source === "wgs" ? "WGS 84 input date"
+    : source ? "WGS 84 output date" : "WGS 84 coordinate date";
 }
 
 function readPaste(clearHeight = true) {
@@ -111,8 +119,10 @@ function readPaste(clearHeight = true) {
   locationStatus.textContent = "";
   pasteStatus.textContent = "";
   if (clearHeight) height.value = "";
-  updateLabels();
-  if (!coordinatePaste.value.trim()) return;
+  if (!coordinatePaste.value.trim()) {
+    updateLabels();
+    return;
+  }
   try {
     const point = parseCoordinateText(coordinatePaste.value, geographicPreference());
     if (point.system !== "grid") {
@@ -123,9 +133,11 @@ function readPaste(clearHeight = true) {
       if (!inRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
     }
     inputPoint = point;
+    if (point.date) epoch.value = point.date;
     updateLabels();
     form.requestSubmit();
   } catch (error) {
+    updateLabels();
     pasteStatus.textContent = error.message;
   }
 }
@@ -149,8 +161,9 @@ deviceLocation.addEventListener("click", () => {
     clearResult();
     pasteStatus.textContent = "";
     coordinatePaste.value = "";
-    inputPoint = { system: "wgs", first: latitude, second: longitude };
-    height.value = hasHeight ? String(altitude) : "";
+    height.value = "";
+    inputPoint = { system: "wgs", first: latitude, second: longitude,
+      height: hasHeight ? altitude : undefined };
     epoch.value = new Date(position.timestamp).toISOString().slice(0, 10);
     updateLabels();
     const heightStatus = !hasHeight ? "The device supplied no height."
@@ -270,7 +283,7 @@ form.addEventListener("submit", async event => {
   try {
     const { system: source, first, second, note: inputNote } = inputPoint;
     const date = epoch.value;
-    const input = [first, second, height.value ? height.valueAsNumber : null];
+    const input = [first, second, inputPoint.height ?? (height.value ? height.valueAsNumber : null)];
     if (!input.every(value => value === null || Number.isFinite(value))) {
       throw new Error("Enter valid coordinates and height.");
     }
@@ -316,16 +329,35 @@ form.addEventListener("submit", async event => {
   }
 });
 
-get("copy").addEventListener("click", async () => {
+async function copyText(text, label, select) {
   try {
-    await navigator.clipboard.writeText(result.textContent);
-    status.textContent = "Results copied.";
+    await navigator.clipboard.writeText(text);
+    status.textContent = label + " copied.";
   } catch {
+    select();
+    status.textContent = label + " selected. Use your device’s copy command.";
+  }
+}
+
+get("copy").addEventListener("click", () => {
+  copyText(result.textContent, "All results", () => {
     const range = document.createRange();
     range.selectNodeContents(result);
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    status.textContent = "Results selected. Use your device’s copy command.";
-  }
+  });
 });
+
+for (const [id, field, label] of [
+  ["copy-grid-result", gridResult, "OSGB36 result"],
+  ["copy-geographic-result", geographicResult, "Geographic result"],
+]) {
+  get(id).addEventListener("click", () => {
+    if (!field.value) return;
+    copyText(field.value, label, () => {
+      field.focus();
+      field.select();
+    });
+  });
+}

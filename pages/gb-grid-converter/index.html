@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta J</title>
+  <title>GB Grid Converter · Beta K</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,7 +17,7 @@
 <body>
   <main>
     <header>
-      <span>Beta J</span>
+      <span>Beta K</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -63,15 +63,15 @@
       <div class="paste-controls">
         <label for="coordinate-paste">Paste coordinates</label>
         <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
+        <div class="actions">
+          <button type="button" id="device-location" class="secondary">Use this device’s location</button>
+        </div>
       <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
         <p id="paste-status" role="status"></p>
       </div>
       <div class="fields">
-        <div><label for="height" id="height-label">Ellipsoidal height (m) · optional</label><input id="height" type="number" step="any" inputmode="decimal"></div>
-        <div><label for="epoch">WGS 84 coordinate date</label><input id="epoch" type="date" required></div>
-      </div>
-      <div class="actions">
-        <button type="button" id="device-location" class="secondary">Use this device’s location</button>
+        <div id="height-field" hidden><label for="height" id="height-label">Ellipsoidal height (m) · optional</label><input id="height" type="number" step="any" inputmode="decimal" disabled></div>
+        <div><label for="epoch" id="epoch-label">WGS 84 coordinate date</label><input id="epoch" type="date" required></div>
       </div>
       <p id="location-status" role="status"></p>
       </fieldset>
@@ -82,17 +82,28 @@
         <h2 id="results-title">Results</h2>
         <button type="button" class="secondary" id="copy">Copy results</button>
       </div>
-      <dl id="summary-results"></dl>
+      <div id="summary-results">
+        <label for="grid-result">OSGB36 British National Grid</label>
+        <div class="result-field">
+          <textarea id="grid-result" readonly rows="2" spellcheck="false"></textarea>
+          <button type="button" class="secondary" id="copy-grid-result" aria-label="Copy OSGB36 result">Copy</button>
+        </div>
+        <label for="geographic-result" id="geographic-result-label">WGS 84 (G2296)</label>
+        <div class="result-field">
+          <textarea id="geographic-result" readonly rows="2" spellcheck="false"></textarea>
+          <button type="button" class="secondary" id="copy-geographic-result" aria-label="Copy geographic result">Copy</button>
+        </div>
+      </div>
       <nav id="map-links" aria-label="Open location on a map" class="actions" hidden>
         <a id="google-map" target="_blank" rel="noopener noreferrer">Google Maps</a>
         <a id="apple-map" target="_blank" rel="noopener noreferrer">Apple Maps</a>
         <a id="osm-map" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
       </nav>
     </section>
-    <section id="full-output" hidden aria-labelledby="full-output-title">
+    <div id="full-output" hidden>
       <h2 id="full-output-title">All coordinate formats</h2>
-      <pre id="result"></pre>
-    </section>
+      <p id="result"></p>
+    </div>
     <details id="transformation-details">
       <summary>Transformation details and sources</summary>
       <p>National Grid uses the full Ordnance Survey OSTN15 1 km grid. OSGM15 provides mainland Ordnance Datum Newlyn heights. If you leave height blank, the frame conversion uses a temporary ellipsoidal height of zero and leaves result heights blank.</p>

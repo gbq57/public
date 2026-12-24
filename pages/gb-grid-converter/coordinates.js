@@ -44,7 +44,57 @@ function readMapUrl(input) {
   return { system: "wgs", first, second, note: `${provider} ${pin ? "pin or search coordinates" : "map centre"} · WGS 84 (G2296) assumed.` };
 }
 
+function readCoordinateReport(text) {
+  const headings = [...text.matchAll(/^(OSGB36 British National Grid|ETRS89 \(OS Net v2009\)|WGS 84 \(G2296\))(?: · (\d{4}-\d{2}-\d{2}))?( · input)?$/gm)];
+  if (!headings.length) return null;
+  const selected = headings.find(heading => heading[3]) ?? headings[0];
+  const next = headings[headings.indexOf(selected) + 1];
+  const lines = text.slice(selected.index + selected[0].length, next?.index).trim().split("\n");
+  const height = lines.slice(1).find(line => /^(?:Ellipsoidal height|Ordnance Datum Newlyn) /i.test(line));
+  return {
+    text: height ? lines[0] + "\n" + height : lines[0],
+    system: selected[1].startsWith("OSGB36") ? "grid" : selected[1].startsWith("ETRS89") ? "etrs" : "wgs",
+    date: headings.find(heading => heading[2])?.[2],
+  };
+}
+
 function parseCoordinateText(input, system) {
+  const normalized = input.trim().replaceAll("−", "-").replaceAll(/\r\n?/g, "\n");
+  const report = readCoordinateReport(normalized);
+  const text = (report?.text ?? normalized)
+    .replace(/^(?:Decimal degrees|With hemisphere|Decimal minutes|Degrees, minutes and seconds):\s*/i, "")
+    .replace(/ \(\d+ m grid square\)(?=$|[\n,;])/g, "");
+  const labelledHeight = new RegExp(
+    `^(.*?)(?:[,;\\s]+)(ellipsoidal height|orthometric height|Ordnance Datum Newlyn|height|altitude|h|z)\\s*[:=]?\\s*(${coordinateNumber})(?:\\s*m\\b)?(?:\\s*(AOD|ODN|ellipsoidal))?$`, "is",
+  );
+  const taggedHeight = new RegExp(
+    `^(.*?)[,;\\s]+(${coordinateNumber})(?:\\s*m\\b)?\\s*(AOD|ODN|ellipsoidal)$`, "is",
+  );
+  const numericTriple = new RegExp(
+    `^(${coordinateNumber}\\s*[,;]\\s*${coordinateNumber})\\s*[,;]\\s*(${coordinateNumber})$`,
+  );
+  const labelled = text.match(labelledHeight);
+  const height = labelled
+    ? [labelled[0], labelled[1], labelled[3], labelled[4]
+      || { "ellipsoidal height": "ellipsoidal", "orthometric height": "AOD",
+        "ordnance datum newlyn": "AOD" }[labelled[2].toLowerCase()]]
+    : text.match(taggedHeight) || text.match(numericTriple);
+  const point = parseHorizontalCoordinates(height ? height[1] : text, report?.system ?? system);
+  if (report?.date) point.date = report.date;
+  if (height) {
+    const datum = height[3]?.toLowerCase();
+    if (datum && (datum === "ellipsoidal") === (point.system === "grid")) {
+      throw new Error(point.system === "grid"
+        ? "Use a height above Ordnance Datum with National Grid coordinates."
+        : "Use an ellipsoidal height with latitude and longitude.");
+    }
+    point.height = Number(height[2]);
+    if (!Number.isFinite(point.height)) throw new Error("Enter a finite height.");
+  }
+  return point;
+}
+
+function parseHorizontalCoordinates(input, system) {
   const lines = input.trim().split(/\r?\n/).map(line => line.trim());
   const copiedPairs = lines.filter(line => mapPair.test(line));
   if (lines.length > 1 && copiedPairs.length === 1) {
