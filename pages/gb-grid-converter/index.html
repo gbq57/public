@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta L</title>
+  <title>GB Grid Converter · Beta M</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,7 +17,7 @@
 <body>
   <main>
     <header>
-      <span>Beta L</span>
+      <span>Beta M</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -43,10 +43,8 @@
               <option value="5">Comma and space, with AOD height if available</option>
               <option value="6">AutoCAD, commas with no spaces</option>
             </select></div>
-          <div><label for="wgs-format">GPS / WGS 84 output format</label>
-            <select id="wgs-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
-          <div><label for="etrs-format">ETRS89 output format</label>
-            <select id="etrs-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
+          <div><label for="geographic-format">WGS 84 / ETRS89 output format</label>
+            <select id="geographic-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
         </div>
         <p>A pasted report or device location uses its own date when available.</p>
         <button type="submit">Done</button>
@@ -81,7 +79,7 @@
       </fieldset>
     </form>
     <p id="status" role="status"></p>
-    <section id="output" hidden aria-labelledby="results-title">
+    <div id="output" hidden>
       <div class="output-heading">
         <h2 id="results-title">Results</h2>
         <button type="button" class="secondary" id="copy">Copy results</button>
@@ -98,12 +96,12 @@
           <button type="button" class="secondary" id="copy-geographic-result" aria-label="Copy geographic result">Copy</button>
         </div>
       </div>
-      <nav id="map-links" aria-label="Open location on a map" class="actions" hidden>
+      <nav id="map-links" aria-label="Open location on a map" hidden>
         <a id="google-map" target="_blank" rel="noopener noreferrer">Google Maps</a>
         <a id="apple-map" target="_blank" rel="noopener noreferrer">Apple Maps</a>
         <a id="osm-map" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
       </nav>
-    </section>
+    </div>
     <div id="full-output" hidden>
       <h2 id="full-output-title">All coordinate formats</h2>
       <p id="result"></p>

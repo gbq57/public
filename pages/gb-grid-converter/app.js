@@ -19,7 +19,8 @@ const gridResult = get("grid-result");
 const geographicResult = get("geographic-result");
 const preferences = get("preferences");
 const preferredEtrs = get("prefer-etrs");
-const formats = { grid: get("grid-format"), wgs: get("wgs-format"), etrs: get("etrs-format") };
+const gridFormat = get("grid-format");
+const geographicFormat = get("geographic-format");
 const preferenceKey = "gb-grid-converter-preferences";
 let latestPoints;
 let inputPoint;
@@ -64,9 +65,10 @@ try {
       epoch.value = stored.surveyDate;
       dateMode.value = "earlier";
     }
-    for (const [key, field] of Object.entries(formats)) {
-      if ([...field.options].some(option => option.value === stored[key + "Format"])) {
-        field.value = stored[key + "Format"];
+    const previousFormat = preferredEtrs.checked ? stored.etrsFormat : stored.wgsFormat;
+    for (const [field, value] of [[gridFormat, stored.gridFormat], [geographicFormat, stored.geographicFormat ?? previousFormat]]) {
+      if ([...field.options].some(option => option.value === value)) {
+        field.value = value;
       }
     }
   }
@@ -88,7 +90,7 @@ preferences.addEventListener("change", event => {
     localStorage.setItem(preferenceKey, JSON.stringify({
       input: geographicSystem,
       surveyDate: dateMode.value === "earlier" && epoch.validity.valid ? epoch.value : null,
-      gridFormat: formats.grid.value, wgsFormat: formats.wgs.value, etrsFormat: formats.etrs.value,
+      gridFormat: gridFormat.value, geographicFormat: geographicFormat.value,
     }));
   } catch {
     // Leave the selected controls usable for the current session.
@@ -106,7 +108,7 @@ function renderSummary() {
   for (const key of ["grid", geographicPreference()]) {
     const field = key === "grid" ? gridResult : geographicResult;
     const point = latestPoints[key];
-    const format = Number(formats[key].value);
+    const format = Number((key === "grid" ? gridFormat : geographicFormat).value);
     if (point && key === "grid" && (format === 5 || format === 6)) {
       field.value = formatCompactGrid(point, format === 6);
     } else if (point) {
@@ -325,14 +327,16 @@ form.addEventListener("submit", async event => {
     points[source] = input;
     latestPoints = points;
     renderSummary();
-    result.textContent = ["grid", "wgs", "etrs"].filter(key => points[key])
-      .map(key => {
-        const title = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
-        return [title, ...formatCoordinateResult(key, points[key])].join("\n");
-      }).join("\n\n");
-    if (inputNote) result.textContent += "\n\n" + inputNote;
+    result.replaceChildren();
+    for (const key of ["grid", "wgs", "etrs"].filter(key => points[key])) {
+      if (result.hasChildNodes()) result.append("\n\n");
+      const title = document.createElement("strong");
+      title.textContent = names[key] + (key === "wgs" ? " · " + date : "") + (key === source ? " · input" : "");
+      result.append(title, "\n" + formatCoordinateResult(key, points[key]).join("\n"));
+    }
+    if (inputNote) result.append("\n\n" + inputNote);
     if (locationStatus.textContent.startsWith("Device location,")) {
-      result.textContent += "\n\n" + locationStatus.textContent;
+      result.append("\n\n" + locationStatus.textContent);
     }
     mapLinks.hidden = !points.wgs;
     if (points.wgs) {

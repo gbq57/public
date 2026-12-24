@@ -45,7 +45,7 @@ summary { cursor: pointer; font-weight: 650; }
 a { color: #21583e; }
 #status:empty, #location-status:empty, #paste-status:empty { display: none; }
 .paste-controls { margin-top: 1rem; }
-#map-links { margin-top: .75rem; }
+#map-links { display: grid; justify-items: start; gap: .5rem; margin-top: .75rem; }
 #summary-results { margin: 1rem 0; }
 #summary-results label { margin-top: .8rem; }
 .result-field { display: grid; gap: .5rem; }
