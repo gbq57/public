@@ -97,7 +97,7 @@ preferences.addEventListener("change", event => {
   }
   const changedSystem = lastGeographicPreference !== geographicSystem;
   lastGeographicPreference = geographicSystem;
-  if (changedSystem && coordinatePaste.value.trim()) readPaste(false);
+  if (changedSystem && !inputPoint?.device && coordinatePaste.value.trim()) readPaste(false);
   else if (inputPoint && !inputPoint.date && (event.target === dateMode || event.target === epoch)) {
     form.requestSubmit();
   } else if (latestPoints) renderSummary();
@@ -167,7 +167,10 @@ function readPaste(clearHeight = true) {
     pasteStatus.textContent = error.message;
   }
 }
-coordinatePaste.addEventListener("input", () => readPaste());
+coordinatePaste.addEventListener("input", () => {
+  coordinatePaste.rows = 2;
+  readPaste();
+});
 height.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
 
 deviceLocation.addEventListener("click", () => {
@@ -185,10 +188,17 @@ deviceLocation.addEventListener("click", () => {
     const hasHeight = Number.isFinite(altitude);
     clearResult();
     pasteStatus.textContent = "";
-    coordinatePaste.value = "";
+    const date = new Date(position.timestamp).toISOString().slice(0, 10);
+    coordinatePaste.value = [
+      "Direct device reading",
+      `WGS 84 (GPS) · ${date} · input`,
+      `${latitude.toFixed(9)}, ${longitude.toFixed(9)}`,
+      ...(hasHeight ? [`Ellipsoidal height ${altitude.toFixed(3)} m`] : []),
+    ].join("\n");
+    coordinatePaste.rows = hasHeight ? 4 : 3;
     height.value = "";
     inputPoint = { system: "wgs", first: latitude, second: longitude,
-      height: hasHeight ? altitude : undefined, date: new Date(position.timestamp).toISOString().slice(0, 10) };
+      height: hasHeight ? altitude : undefined, date, device: true };
     updateLabels();
     const heightStatus = !hasHeight ? "The device supplied no height."
       : Number.isFinite(altitudeAccuracy) ? `Reported height accuracy ${Math.ceil(altitudeAccuracy)} m.`
