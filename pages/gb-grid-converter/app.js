@@ -253,7 +253,7 @@ async function restoreGrid() {
     placeGridSetup();
   } catch (error) {
     gridStatus.textContent = error.name === "NotFoundError"
-      ? "Select the ZIP to install the grid."
+      ? ""
       : "No saved grid could be loaded. Select the ZIP to use it in this browser.";
   } finally {
     setControlsBusy(false);

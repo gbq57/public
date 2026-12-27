@@ -44,8 +44,9 @@ textarea { font: .92rem/1.55 ui-monospace, Consolas, monospace; resize: vertical
 details { margin-top: 1.25rem; font-size: .9rem; }
 summary { cursor: pointer; font-weight: 650; }
 a { color: #21583e; }
-#status:empty, #location-status:empty, #paste-status:empty { display: none; }
+#status:empty, #location-status:empty, #paste-status:empty, #grid-status:empty { display: none; }
 .paste-controls { margin-top: 1rem; }
+label[for="coordinate-paste"] { font-weight: normal; }
 #map-links { display: grid; justify-items: start; gap: .5rem; margin-top: .75rem; }
 #summary-results { margin: 1rem 0; }
 #summary-results label { margin-top: .8rem; }
