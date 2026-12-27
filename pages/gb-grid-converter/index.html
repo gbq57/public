@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta Q</title>
+  <title>GB Grid Converter · Beta R</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -18,9 +18,9 @@
 <body>
   <main>
     <header>
-      <span>Beta Q</span>
+      <span>Beta R</span>
       <h1>GB Grid Converter</h1>
-      <p>Convert coordinates between the British National Grid (OSGB36), WGS 84 (GPS) and ETRS89 (OS Net).</p>
+      <p>Convert between British National Grid eastings and northings (OSGB36) and latitude and longitude in either ETRS89 (OS Net v2009) or WGS 84 (GPS).</p>
     </header>
     <button type="button" class="secondary" id="open-preferences">Preferences</button>
     <dialog id="preferences" aria-labelledby="preferences-title">
@@ -87,12 +87,12 @@
     <form id="converter">
       <fieldset id="conversion-fields" disabled>
         <div class="paste-controls">
-          <label for="coordinate-paste">Paste or enter OSGB36 grid coordinates or GPS/ETRS89 latitude and longitude</label>
-          <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
+          <label for="coordinate-paste">Most common formats are accepted, including lettered grid references and map links that contain coordinates.</label>
+          <textarea id="coordinate-paste" rows="2" spellcheck="false"></textarea>
           <div class="actions">
+            <span>or</span>
             <button type="button" id="device-location" class="secondary">Use this device’s location</button>
           </div>
-          <p id="paste-help">Most common formats are accepted, including lettered grid references and map links that contain coordinates.</p>
           <p id="paste-status" role="status"></p>
         </div>
         <div class="fields">
