@@ -234,6 +234,8 @@ function showSavedGrid(persistent) {
 }
 
 function placeGridSetup() {
+  get("grid-import").hidden = saved;
+  removeGrid.hidden = !saved;
   if (saved) {
     get("transformation-details").before(gridSetup);
     gridSetup.open = false;
@@ -257,7 +259,6 @@ async function restoreGrid() {
       : "No saved grid could be loaded. Select the ZIP to use it in this browser.";
   } finally {
     setControlsBusy(false);
-    removeGrid.hidden = !saved;
   }
 }
 
@@ -285,7 +286,6 @@ gridFile.addEventListener("change", async () => {
   } finally {
     gridFile.value = "";
     setControlsBusy(false);
-    removeGrid.hidden = !saved;
   }
 });
 
@@ -302,7 +302,6 @@ removeGrid.addEventListener("click", async () => {
     gridStatus.textContent = "The browser could not remove the saved grid.";
   } finally {
     setControlsBusy(false);
-    removeGrid.hidden = !saved;
   }
 });
 
