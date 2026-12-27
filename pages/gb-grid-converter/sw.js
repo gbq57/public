@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 const cachePrefix = "gb-grid-converter-app-";
-const cacheName = cachePrefix + "beta-s-1";
+const cacheName = cachePrefix + "beta-t-1";
 const appUrl = new URL("./", self.location.href);
 const indexUrl = new URL("index.html", appUrl).href;
 const appFiles = [
