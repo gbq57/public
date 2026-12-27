@@ -20,7 +20,7 @@
     <header>
       <span>Beta Q</span>
       <h1>GB Grid Converter</h1>
-      <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
+      <p>Convert coordinates between the British National Grid (OSGB36), WGS 84 (GPS) and ETRS89 (OS Net).</p>
     </header>
     <button type="button" class="secondary" id="open-preferences">Preferences</button>
     <dialog id="preferences" aria-labelledby="preferences-title">
@@ -70,12 +70,14 @@
       </form>
     </dialog>
     <details id="grid-setup" open>
-      <summary>Ordnance Survey grid</summary>
-      <p>Download <strong>OSTN15-OSGM15-DevelopersPack.zip</strong> from Ordnance Survey. You can open the download directly or enter the official resources address in your browser and choose the full Developer Pack.</p>
+      <summary>Ordnance Survey transformation data (OSTN15 and OSGM15)</summary>
+      <p>The converter is distributed without the required Ordnance Survey transformation data. Set it up in two steps.</p>
+      <p><strong>1. Download the ZIP to your device.</strong> Get <strong>OSTN15-OSGM15-DevelopersPack.zip</strong> directly from Ordnance Survey, or visit the official resources page and choose the full Developer Pack.</p>
       <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the ZIP directly from Ordnance Survey</a></p>
       <p>Official resources page<br>
         <a class="source-address" href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources</a></p>
-      <p>Select the ZIP below. Your browser reads it locally and saves a compact copy of the grid in this site's private browser storage, using about 5.3 MB. The ZIP stays in your Downloads folder or wherever you saved it. This site does not receive your ZIP, grid data, or coordinates. Once your browser has cached the app and saved the grid, conversions work offline.</p>
+      <p><strong>2. Import the ZIP into the converter.</strong> Use the file picker below to select the ZIP you downloaded. Your browser reads it locally and saves a compact copy of the grid in this site's private browser storage, using about 5.3 MB. The ZIP stays in your Downloads folder or wherever you saved it. This site does not receive your ZIP, grid data, or coordinates.</p>
+      <p>Once you’ve completed both steps, you can use the converter without an internet connection.</p>
       <p>You are responsible for using the OS data in accordance with the terms supplied by Ordnance Survey. Keep the cached copy on your device and direct other users to the official OS download.</p>
       <label for="grid-file">Import or replace grid</label>
       <input id="grid-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
@@ -85,12 +87,12 @@
     <form id="converter">
       <fieldset id="conversion-fields" disabled>
         <div class="paste-controls">
-          <label for="coordinate-paste">Paste coordinates</label>
+          <label for="coordinate-paste">Paste or enter OSGB36 grid coordinates or GPS/ETRS89 latitude and longitude</label>
           <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
           <div class="actions">
             <button type="button" id="device-location" class="secondary">Use this device’s location</button>
           </div>
-          <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
+          <p id="paste-help">Most common formats are accepted, including lettered grid references and map links that contain coordinates.</p>
           <p id="paste-status" role="status"></p>
         </div>
         <div class="fields">
