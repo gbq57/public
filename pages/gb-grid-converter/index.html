@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta T</title>
+  <title>GB Grid Converter · Beta U</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -18,7 +18,7 @@
 <body>
   <main>
     <header>
-      <span>Beta T</span>
+      <span>Beta U</span>
       <h1>GB Grid Converter</h1>
       <p>Convert between British National Grid eastings and northings (OSGB36) and latitude and longitude in either ETRS89 (OS Net v2009) or WGS 84 (GPS).</p>
     </header>
@@ -78,8 +78,8 @@
       <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the ZIP directly from Ordnance Survey</a></p>
       <p>Official resources page<br>
         <a class="source-address" href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources</a></p>
-      <p><strong>2. Import the ZIP into the converter.</strong> Use the file picker below to select the ZIP you downloaded. Your browser reads it on this device and saves a compact grid file of about 5.3 MB in its private local storage. The browser manages that file internally. Once the import succeeds and the browser confirms the grid is saved, you can delete the original ZIP from Downloads or wherever you saved it.</p>
-      <p>Once you’ve completed both steps, you can use the converter without an internet connection.</p>
+      <p><strong>2. Import the ZIP into this converter.</strong> Use the file picker below to select the ZIP you downloaded. Your browser reads it on this device and saves a compact grid file of about 5.3 MB in its private local storage. The browser manages that file internally. Once the import succeeds and the browser confirms the grid is saved, you can delete the original ZIP from Downloads or wherever you saved it.</p>
+      <p>Once you’ve completed both steps, you can use this converter without an internet connection.</p>
       <p>You are responsible for using the OS data in accordance with the terms supplied by Ordnance Survey. Keep the cached copy on your device and direct other users to the official OS download.</p>
       <label for="grid-file">Import or replace grid</label>
       <input id="grid-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
@@ -134,12 +134,13 @@
     </div>
     <details id="transformation-details">
       <summary>Transformation details and sources</summary>
-      <p>The converter applies Ordnance Survey’s Transverse Mercator formulas and interpolates the full 1 km OSTN15 grid to convert between ETRS89 (OS Net v2009) and British National Grid. OSGM15 converts ellipsoidal heights to Ordnance Datum Newlyn in mainland Great Britain and back.</p>
+      <p>This converter applies Ordnance Survey’s Transverse Mercator formulas and interpolates the full 1 km OSTN15 grid to convert between ETRS89 (OS Net v2009) and British National Grid. OSGM15 converts between ETRS89 ellipsoidal heights and heights above Ordnance Datum Newlyn in mainland Great Britain.</p>
       <p><a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/converting-between-grid-eastings-and-northings-and-ellipsoidal-latitude-and-longitude">OS projection formulas</a> · <a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/from-one-coordinate-system-to-another-geodetic-transformations/national-grid-transformation-ostn15-etrs89-osgb36">OSTN15 method</a> · <a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/from-one-coordinate-system-to-another-geodetic-transformations/national-geoid-model-osgm15-etrs89-orthometric-height">OSGM15 height model</a></p>
-      <p>The date applies to the WGS 84 input or output. The app uses WGS 84 (G2296) and transforms through ITRF2020 to or from OS Net v2009. When height is missing, the frame calculation uses zero ellipsoidal height internally and leaves height results blank.</p>
+      <p>For WGS 84 (GPS) input, this converter assumes the G2296 realisation and first converts the position to ETRS89 (OS Net v2009) through ITRF2020 using a time-dependent Helmert transformation. The survey date is used in this step. If you supply a WGS 84 ellipsoidal height, the same transformation converts it to an ETRS89 ellipsoidal height. This converter then applies OSTN15 to obtain OSGB36 eastings and northings and uses OSGM15 for height where applicable.</p>
+      <p>The date also applies when WGS 84 is the output. When height is missing, the frame calculation uses zero ellipsoidal height internally and leaves height results blank.</p>
       <p><a href="https://epsg.io/10608">EPSG 10608 · WGS 84 (G2296) to ITRF2020</a> · <a href="https://epsg.io/11066">EPSG 11066 · ITRF2020 to OS Net v2009</a></p>
       <p>© Copyright and database rights Ordnance Survey Limited 2016, © Crown copyright and database rights Land &amp; Property Services 2016 and/or © Ordnance Survey Ireland, 2016. All rights reserved.</p>
-      <p>GB Grid Converter is a personal tool made primarily for the author’s own use. It is provided as is, without warranty or support. The original app code is dedicated to the public domain under <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0 Universal</a>. The Ordnance Survey data remains subject to its own terms.</p>
+      <p>GB Grid Converter is a personal tool made primarily for the author’s own use. It is provided as is, without warranty or support. The original JavaScript code for this converter, including any JavaScript embedded in the HTML page or loaded from JavaScript files on this site, is dedicated to the public domain under <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0 Universal</a>. The Ordnance Survey data remains subject to its own terms.</p>
     </details>
   </main>
 </body>
