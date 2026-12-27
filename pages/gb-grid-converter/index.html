@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta V</title>
+  <title>GB Grid Converter · Beta W</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -18,7 +18,7 @@
 <body>
   <main>
     <header>
-      <span>Beta V</span>
+      <span>Beta W</span>
       <h1>GB Grid Converter</h1>
       <p>Convert between British National Grid eastings and northings (OSGB36) and latitude and longitude in either ETRS89 (OS Net v2009) or WGS 84 (GPS).</p>
     </header>
@@ -72,16 +72,21 @@
     <details id="grid-setup" open>
       <summary>Ordnance Survey transformation data (OSTN15 and OSGM15)</summary>
       <p id="grid-status" role="status"></p>
-      <button id="remove-grid" type="button" class="secondary" hidden>Remove saved OS data</button>
+      <div id="grid-installed" hidden>
+        <button id="remove-grid" type="button" class="secondary">Remove saved OS data</button>
+        <p>You are responsible for using the OS data in accordance with the terms supplied by Ordnance Survey. Keep the cached copy on your device and direct other users to the official OS download.</p>
+        <p>Official resources page for downloading the data again<br>
+          <a class="source-address" href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources</a></p>
+      </div>
       <div id="grid-import">
         <p>This converter is distributed without the required Ordnance Survey transformation data. Set it up in two steps.</p>
         <p><strong>1. Download the ZIP to your device.</strong> Get <strong>OSTN15-OSGM15-DevelopersPack.zip</strong> (about 15.5 MB) directly from Ordnance Survey, or visit the official resources page and choose the full Developer Pack.</p>
-        <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the ZIP directly from Ordnance Survey</a></p>
+        <p>Download the ZIP directly from Ordnance Survey<br>
+          <a class="source-address" href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip</a></p>
         <p>Official resources page<br>
           <a class="source-address" href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources</a></p>
         <p><strong>2. Import the ZIP into this converter.</strong> Use the file picker below to select the ZIP you downloaded. Your browser reads it on this device and saves a compact grid file of about 5.3 MB in its private local storage. The browser manages that file internally. Once the import succeeds and the browser confirms the grid is saved, you can delete the original ZIP from Downloads or wherever you saved it.</p>
         <p>Once you’ve completed both steps, you can use this converter without an internet connection.</p>
-        <p>You are responsible for using the OS data in accordance with the terms supplied by Ordnance Survey. Keep the cached copy on your device and direct other users to the official OS download.</p>
         <label for="grid-file">Import grid</label>
         <input id="grid-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
       </div>

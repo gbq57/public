@@ -235,11 +235,16 @@ function showSavedGrid(persistent) {
 
 function placeGridSetup() {
   get("grid-import").hidden = saved;
-  removeGrid.hidden = !saved;
+  get("grid-installed").hidden = !saved;
   if (saved) {
     get("transformation-details").before(gridSetup);
     gridSetup.open = false;
   } else {
+    coordinatePaste.value = "";
+    coordinatePaste.rows = 2;
+    gridResult.value = geographicResult.value = "";
+    result.replaceChildren();
+    readPaste();
     form.before(gridSetup);
     gridSetup.open = true;
   }
@@ -254,6 +259,7 @@ async function restoreGrid() {
     showSavedGrid(await persistenceStatus());
     placeGridSetup();
   } catch (error) {
+    placeGridSetup();
     gridStatus.textContent = error.name === "NotFoundError"
       ? ""
       : "No saved grid could be loaded. Select the ZIP to use it in this browser.";
@@ -295,7 +301,6 @@ removeGrid.addEventListener("click", async () => {
     await deleteSavedGrid();
     saved = false;
     convert = undefined;
-    clearResult();
     gridStatus.textContent = "Saved grid removed. You can import the original ZIP again.";
     placeGridSetup();
   } catch {
