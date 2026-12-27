@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta W</title>
+  <title>GB Grid Converter · 1.0</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -18,7 +18,7 @@
 <body>
   <main>
     <header>
-      <span>Beta W</span>
+      <span>Release 1.0</span>
       <h1>GB Grid Converter</h1>
       <p>Convert between British National Grid eastings and northings (OSGB36) and latitude and longitude in either ETRS89 (OS Net v2009) or WGS 84 (GPS).</p>
     </header>
@@ -29,7 +29,7 @@
         <fieldset id="geographic-preference">
           <legend>Preferred geographic coordinate system</legend>
           <label><input type="radio" id="prefer-wgs" name="geographic-system" value="wgs" checked> GPS (WGS 84)</label>
-          <label><input type="radio" id="prefer-etrs" name="geographic-system" value="etrs"> European (ETRS89)</label>
+          <label><input type="radio" id="prefer-etrs" name="geographic-system" value="etrs"> Eurasian plate (ETRS89)</label>
         </fieldset>
         <div class="fields">
           <div>
@@ -94,7 +94,7 @@
     <form id="converter">
       <fieldset id="conversion-fields" disabled>
         <div class="paste-controls">
-          <label for="coordinate-paste">Paste or enter the coordinates to convert. You can enter an OS grid reference, OS eastings and northings, or latitude and longitude in WGS 84 (GPS) or ETRS89.</label>
+          <label for="coordinate-paste">Paste or enter the coordinates to convert. You can enter an OS grid reference, OS eastings and northings, or latitude and longitude in GPS (WGS 84) or ETRS89 (as specified in Preferences).</label>
           <textarea id="coordinate-paste" rows="2" spellcheck="false"></textarea>
           <div class="actions">
             <span>or</span>

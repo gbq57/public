@@ -46,7 +46,7 @@ function readMapUrl(input) {
 }
 
 function readCoordinateReport(text) {
-  const headings = [...text.matchAll(/^(OSGB36 British National Grid|ETRS89 \((?:OS Net v2009|European plate)\)|WGS 84 \((?:G2296|GPS)\))(?: · (\d{4}-\d{2}-\d{2}))?( · input)?$/gm)];
+  const headings = [...text.matchAll(/^(OSGB36 British National Grid|ETRS89 \((?:OS Net v2009|Eurasian plate|European plate)\)|WGS 84 \((?:G2296|GPS)\))(?: · (\d{4}-\d{2}-\d{2}))?( · input)?$/gm)];
   if (!headings.length) return null;
   const selected = headings.find(heading => heading[3]) ?? headings[0];
   const next = headings[headings.indexOf(selected) + 1];

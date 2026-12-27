@@ -311,7 +311,7 @@ removeGrid.addEventListener("click", async () => {
 });
 
 function renderReport(points, source, inputNote) {
-  const headings = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (European plate)" };
+  const headings = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (Eurasian plate)" };
   result.replaceChildren();
   for (const [key, heading] of Object.entries(headings)) {
     if (!points[key]) continue;
@@ -323,7 +323,6 @@ function renderReport(points, source, inputNote) {
     result.append(title, "\n" + positions.join("\n"));
   }
   if (inputNote) result.append("\n\n" + inputNote);
-  if (inputPoint.device) result.append("\n\n" + locationStatus.textContent);
 }
 
 function renderMapLinks(wgs) {
