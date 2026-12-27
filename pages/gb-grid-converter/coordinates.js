@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: CC0-1.0
 const coordinateNumber = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)";
 const mapPair = new RegExp(`^\\s*(${coordinateNumber})\\s*,\\s*(${coordinateNumber})\\s*$`);
 
@@ -74,21 +75,21 @@ function parseCoordinateText(input, system) {
     `^(${coordinateNumber}\\s*[,;]\\s*${coordinateNumber})\\s*[,;]\\s*(${coordinateNumber})$`,
   );
   const labelled = text.match(labelledHeight);
-  const height = labelled
-    ? [labelled[0], labelled[1], labelled[3], labelled[4]
-      || { "ellipsoidal height": "ellipsoidal", "orthometric height": "AOD",
-        "ordnance datum newlyn": "AOD" }[labelled[2].toLowerCase()]]
-    : text.match(taggedHeight) || text.match(numericTriple);
-  const point = parseHorizontalCoordinates(height ? height[1] : text, report?.system ?? system);
+  const [, horizontal = text, height, suffix] = labelled
+    ? [labelled[0], labelled[1], labelled[3], labelled[4]]
+    : text.match(taggedHeight) || text.match(numericTriple) || [];
+  const point = parseHorizontalCoordinates(horizontal, report?.system ?? system);
   if (report?.date) point.date = report.date;
-  if (height) {
-    const datum = height[3]?.toLowerCase();
+  if (height !== undefined) {
+    const heightLabels = { "ellipsoidal height": "ellipsoidal", "orthometric height": "aod",
+      "ordnance datum newlyn": "aod" };
+    const datum = suffix?.toLowerCase() || heightLabels[labelled?.[2].toLowerCase()];
     if (datum && (datum === "ellipsoidal") === (point.system === "grid")) {
       throw new Error(point.system === "grid"
         ? "Use a height above Ordnance Datum with National Grid coordinates."
         : "Use an ellipsoidal height with latitude and longitude.");
     }
-    point.height = Number(height[2]);
+    point.height = Number(height);
     if (!Number.isFinite(point.height)) throw new Error("Enter a finite height.");
   }
   return point;
@@ -227,18 +228,18 @@ function formatCompactGrid([east, north, height], forCad) {
 
 function formatCoordinateResult(system, [first, second, height]) {
   if (system === "grid") {
-    const references = formatGridReferences(first, second);
-    return [
-      `E ${first.toFixed(3)} m, N ${second.toFixed(3)} m`,
-      ...(references ? references.map((ref, i) => `${ref} (${10 ** (3 - i)} m grid square)`) : []),
-      ...(height === null ? [] : [`Ordnance Datum Newlyn ${height.toFixed(3)} m AOD`]),
-    ];
+    return {
+      positions: [`E ${first.toFixed(3)} m, N ${second.toFixed(3)} m`, ...(formatGridReferences(first, second) ?? [])],
+      height: height === null ? "" : `Ordnance Datum Newlyn ${height.toFixed(3)} m AOD`,
+    };
   }
-  return [
-    `${first.toFixed(9)}, ${second.toFixed(9)}`,
-    `${Math.abs(first).toFixed(9)}° ${first < 0 ? "S" : "N"}, ${Math.abs(second).toFixed(9)}° ${second < 0 ? "W" : "E"}`,
-    `${formatAngle(first, "lat", false)}, ${formatAngle(second, "lon", false)}`,
-    `${formatAngle(first, "lat", true)}, ${formatAngle(second, "lon", true)}`,
-    ...(height === null ? [] : [`Ellipsoidal height ${height.toFixed(3)} m`]),
-  ];
+  return {
+    positions: [
+      `${first.toFixed(9)}, ${second.toFixed(9)}`,
+      `${Math.abs(first).toFixed(9)}° ${first < 0 ? "S" : "N"}, ${Math.abs(second).toFixed(9)}° ${second < 0 ? "W" : "E"}`,
+      `${formatAngle(first, "lat", false)}, ${formatAngle(second, "lon", false)}`,
+      `${formatAngle(first, "lat", true)}, ${formatAngle(second, "lon", true)}`,
+    ],
+    height: height === null ? "" : `Ellipsoidal height ${height.toFixed(3)} m`,
+  };
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: CC0-1.0
 const radians = Math.PI / 180;
 const semiMajor = 6378137;
 const grs80 = 298.257222101;
@@ -152,13 +153,13 @@ function unproject(east, north) {
   throw new Error("Could not invert the National Grid projection at this point.");
 }
 
-const gridColumns = 701;
-const gridRows = 1251;
-const nodeBytes = 7;
+function inNationalGridRegion(lat, lon) {
+  return lat >= 48 && lat <= 62 && lon >= -11 && lon <= 6;
+}
 
 function corrections(data, east, north, search = false) {
-  const x = east / 1000;
-  const y = north / 1000;
+  const x = east / gridSpacing;
+  const y = north / gridSpacing;
   if (!search && !(x >= 0 && x <= gridColumns - 1 && y >= 0 && y <= gridRows - 1)) {
     throw new Error("This point is outside the OSTN15 grid.");
   }
@@ -178,17 +179,17 @@ function corrections(data, east, north, search = false) {
     if (!weights[i]) continue;
     const byte = indices[i] * nodeBytes;
     const flag = data.getUint8(byte + 6);
-    if (!search && flag === 16) throw new Error("This point is outside the OSTN15 transformation area.");
-    mainland &&= flag === 1;
-    totals[0] += weights[i] * (data.getInt16(byte, true) + 90000);
-    totals[1] += weights[i] * (data.getInt16(byte + 2, true) - 65000);
-    totals[2] += weights[i] * (data.getInt16(byte + 4, true) + 50000);
+    if (!search && flag === outsideCoverage) throw new Error("This point is outside the OSTN15 transformation area.");
+    mainland &&= flag === mainlandDatum;
+    for (let band = 0; band < totals.length; band++) {
+      totals[band] += weights[i] * (data.getInt16(byte + 2 * band, true) + shiftOrigins[band]);
+    }
   }
   return [totals[0] / 1000, totals[1] / 1000, mainland ? totals[2] / 1000 : null];
 }
 
 function makeConverter(data) {
-  return async function convert(system, first, second, height, day) {
+  return function convert(system, first, second, height, day) {
     if (![first, second, height ?? 0].every(Number.isFinite)) {
       throw new Error("Enter finite coordinates and height.");
     }
@@ -214,7 +215,7 @@ function makeConverter(data) {
       etrs = [...unproject(e, n), height === null ? null : height + undulation];
     } else {
       // Limit the forward series to the region containing the full OSTN15 grid.
-      if (first < 48 || first > 62 || second < -11 || second > 6) {
+      if (!inNationalGridRegion(first, second)) {
         throw new Error("This point is outside the OSTN15 grid.");
       }
       wgs = system === "wgs" ? [second, first, height] : null;

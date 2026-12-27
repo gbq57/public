@@ -1,10 +1,11 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
 <html lang="en-GB">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15362d">
-  <title>GB Grid Converter · Beta P</title>
+  <title>GB Grid Converter · Beta Q</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -17,7 +18,7 @@
 <body>
   <main>
     <header>
-      <span>Beta P</span>
+      <span>Beta Q</span>
       <h1>GB Grid Converter</h1>
       <p>Convert a single point in Great Britain between National Grid, OS Net and dated WGS 84.</p>
     </header>
@@ -31,20 +32,38 @@
           <label><input type="radio" id="prefer-etrs" name="geographic-system" value="etrs"> European (ETRS89)</label>
         </fieldset>
         <div class="fields">
-          <div><label for="survey-date-mode">Survey date</label>
-            <select id="survey-date-mode"><option value="today">Today</option><option value="earlier">Earlier date</option></select></div>
-          <div id="earlier-date-field" hidden><label for="epoch">Earlier survey date</label>
-            <input id="epoch" type="date" disabled></div>
-          <div><label for="grid-format">OSGB36 output format</label>
+          <div>
+            <label for="survey-date-mode">Survey date</label>
+            <select id="survey-date-mode">
+              <option value="today">Today</option>
+              <option value="earlier">Earlier date</option>
+            </select>
+          </div>
+          <div id="earlier-date-field" hidden>
+            <label for="epoch">Earlier survey date</label>
+            <input id="epoch" type="date" disabled>
+          </div>
+          <div>
+            <label for="grid-format">OSGB36 output format</label>
             <select id="grid-format">
               <option value="0">Eastings and northings with labels</option>
-              <option value="1">4-figure grid reference</option><option value="2">6-figure grid reference</option>
-              <option value="3">8-figure grid reference</option><option value="4">10-figure grid reference</option>
+              <option value="1">4-figure grid reference</option>
+              <option value="2">6-figure grid reference</option>
+              <option value="3">8-figure grid reference</option>
+              <option value="4">10-figure grid reference</option>
               <option value="5">Comma and space, with AOD height if available</option>
               <option value="6">AutoCAD, commas with no spaces</option>
-            </select></div>
-          <div><label for="geographic-format">WGS 84 / ETRS89 output format</label>
-            <select id="geographic-format"><option value="0">Signed decimal degrees</option><option value="1">Decimal degrees with compass letters</option><option value="2">Degrees and decimal minutes</option><option value="3">Degrees, minutes and seconds</option></select></div>
+            </select>
+          </div>
+          <div>
+            <label for="geographic-format">WGS 84 / ETRS89 output format</label>
+            <select id="geographic-format">
+              <option value="0">Signed decimal degrees</option>
+              <option value="1">Decimal degrees with compass letters</option>
+              <option value="2">Degrees and decimal minutes</option>
+              <option value="3">Degrees, minutes and seconds</option>
+            </select>
+          </div>
         </div>
         <p>A pasted report or device location uses its own date when available.</p>
         <button type="submit">Done</button>
@@ -52,10 +71,12 @@
     </dialog>
     <details id="grid-setup" open>
       <summary>Ordnance Survey grid</summary>
-      <p>Download the official ZIP in your browser, then select it to import the grid privately on this device.</p>
-      <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the official Developer Pack ZIP</a><br>
-      <a href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">Ordnance Survey download and information page</a></p>
-      <p>The private grid cache uses about 5.3 MB. Do not share the cached data. Share the official download link instead.</p>
+      <p>Download <strong>OSTN15-OSGM15-DevelopersPack.zip</strong> from Ordnance Survey. You can open the download directly or enter the official resources address in your browser and choose the full Developer Pack.</p>
+      <p><a href="https://www.ordnancesurvey.co.uk/documents/resources/OSTN15-OSGM15-DevelopersPack.zip">Download the ZIP directly from Ordnance Survey</a></p>
+      <p>Official resources page<br>
+        <a class="source-address" href="https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources">https://www.ordnancesurvey.co.uk/geodesy-positioning/coordinate-transformations/resources</a></p>
+      <p>Select the ZIP below. Your browser reads it locally and saves a compact copy of the grid in this site's private browser storage, using about 5.3 MB. The ZIP stays in your Downloads folder or wherever you saved it. This site does not receive your ZIP, grid data, or coordinates. Once your browser has cached the app and saved the grid, conversions work offline.</p>
+      <p>You are responsible for using the OS data in accordance with the terms supplied by Ordnance Survey. Keep the cached copy on your device and direct other users to the official OS download.</p>
       <label for="grid-file">Import or replace grid</label>
       <input id="grid-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
       <p id="grid-status" role="status">Checking for a saved grid…</p>
@@ -63,19 +84,22 @@
     </details>
     <form id="converter">
       <fieldset id="conversion-fields" disabled>
-      <div class="paste-controls">
-        <label for="coordinate-paste">Paste coordinates</label>
-        <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
-        <div class="actions">
-          <button type="button" id="device-location" class="secondary">Use this device’s location</button>
+        <div class="paste-controls">
+          <label for="coordinate-paste">Paste coordinates</label>
+          <textarea id="coordinate-paste" rows="2" spellcheck="false" aria-describedby="paste-help"></textarea>
+          <div class="actions">
+            <button type="button" id="device-location" class="secondary">Use this device’s location</button>
+          </div>
+          <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
+          <p id="paste-status" role="status"></p>
         </div>
-      <p id="paste-help">Paste a map link with coordinates, a latitude and longitude pair, eastings and northings, or a lettered grid reference.</p>
-        <p id="paste-status" role="status"></p>
-      </div>
-      <div class="fields">
-        <div id="height-field" hidden><label for="height" id="height-label">Ellipsoidal height (m) · optional</label><input id="height" type="number" step="any" inputmode="decimal" disabled></div>
-      </div>
-      <p id="location-status" role="status"></p>
+        <div class="fields">
+          <div id="height-field" hidden>
+            <label for="height" id="height-label">Ellipsoidal height (m) · optional</label>
+            <input id="height" type="number" step="any" inputmode="decimal" disabled>
+          </div>
+        </div>
+        <p id="location-status" role="status"></p>
       </fieldset>
     </form>
     <p id="status" role="status"></p>
@@ -108,12 +132,12 @@
     </div>
     <details id="transformation-details">
       <summary>Transformation details and sources</summary>
-      <p>National Grid uses the full Ordnance Survey OSTN15 1 km grid. OSGM15 provides mainland Ordnance Datum Newlyn heights. If you leave height blank, the frame conversion uses a temporary ellipsoidal height of zero and leaves result heights blank.</p>
-      <p>Once your browser has cached the app and privately stored the imported grid, conversions work without internet access. The compressed grid cache uses about 5.3 MB. The original ZIP stays wherever your browser downloaded it.</p>
-      <p>Use your browser menu to install the app or add it to your home screen.</p>
-      <p>WGS 84 is fixed to G2296. The date is the epoch of the WGS 84 input or requested output, expressed internally as the fraction of the UTC calendar year. The transformation uses ITRF2020 and OS Net v2009 via EPSG operations 10608 and 11066.</p>
-      <p><a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain">OS projection formulas</a> · <a href="https://epsg.io/10608">EPSG 10608</a> · <a href="https://epsg.io/11066">EPSG 11066</a></p>
+      <p>The converter applies Ordnance Survey’s Transverse Mercator formulas and interpolates the full 1 km OSTN15 grid to convert between ETRS89 (OS Net v2009) and British National Grid. OSGM15 converts ellipsoidal heights to Ordnance Datum Newlyn in mainland Great Britain and back.</p>
+      <p><a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/converting-between-grid-eastings-and-northings-and-ellipsoidal-latitude-and-longitude">OS projection formulas</a> · <a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/from-one-coordinate-system-to-another-geodetic-transformations/national-grid-transformation-ostn15-etrs89-osgb36">OSTN15 method</a> · <a href="https://docs.os.uk/more-than-maps/a-guide-to-coordinate-systems-in-great-britain/from-one-coordinate-system-to-another-geodetic-transformations/national-geoid-model-osgm15-etrs89-orthometric-height">OSGM15 height model</a></p>
+      <p>The date applies to the WGS 84 input or output. The app uses WGS 84 (G2296) and transforms through ITRF2020 to or from OS Net v2009. When height is missing, the frame calculation uses zero ellipsoidal height internally and leaves height results blank.</p>
+      <p><a href="https://epsg.io/10608">EPSG 10608 · WGS 84 (G2296) to ITRF2020</a> · <a href="https://epsg.io/11066">EPSG 11066 · ITRF2020 to OS Net v2009</a></p>
       <p>© Copyright and database rights Ordnance Survey Limited 2016, © Crown copyright and database rights Land &amp; Property Services 2016 and/or © Ordnance Survey Ireland, 2016. All rights reserved.</p>
+      <p>GB Grid Converter is a personal tool made primarily for the author’s own use. It is provided as is, without warranty or support. The original app code is dedicated to the public domain under <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0 Universal</a>. The Ordnance Survey data remains subject to its own terms.</p>
     </details>
   </main>
 </body>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: CC0-1.0
 const get = id => document.getElementById(id);
 
 if ("serviceWorker" in navigator && ["https:", "http:"].includes(location.protocol)) {
@@ -24,6 +25,8 @@ const geographicFormat = get("geographic-format");
 const preferenceKey = "gb-grid-converter-preferences";
 let latestPoints;
 let inputPoint;
+let convert;
+let saved = false;
 const mapLinks = get("map-links");
 const gridFile = get("grid-file");
 const gridStatus = get("grid-status");
@@ -112,10 +115,12 @@ function renderSummary() {
     if (point && key === "grid" && (format === 5 || format === 6)) {
       field.value = formatCompactGrid(point, format === 6);
     } else if (point) {
-      const lines = formatCoordinateResult(key, point);
-      const positions = key === "grid" ? lines.filter((line, index) => !index || line.endsWith("grid square)")) : lines.slice(0, 4);
+      const { positions, height: heightText } = formatCoordinateResult(key, point);
       field.value = positions[format] ?? positions[0];
-      if (point[2] !== null) field.value += "\n" + lines.at(-1);
+      if (key === "grid" && format > 0 && positions[format]) {
+        field.value += ` (${10 ** (4 - format)} m grid square)`;
+      }
+      if (heightText) field.value += "\n" + heightText;
     } else {
       field.value = "";
     }
@@ -153,11 +158,10 @@ function readPaste(clearHeight = true) {
   try {
     const point = parseCoordinateText(coordinatePaste.value, geographicPreference());
     if (point.system !== "grid") {
-      const inRegion = (lat, lon) => lat >= 48 && lat <= 62 && lon >= -11 && lon <= 6;
-      if (point.swappable && inRegion(point.second, point.first)) {
+      if (point.swappable && inNationalGridRegion(point.second, point.first)) {
         [point.first, point.second] = [point.second, point.first];
       }
-      if (!inRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
+      if (!inNationalGridRegion(point.first, point.second)) throw new Error("This position is outside the British National Grid area.");
     }
     inputPoint = point;
     updateLabels();
@@ -173,16 +177,17 @@ coordinatePaste.addEventListener("input", () => {
 });
 height.addEventListener("change", () => { if (inputPoint) form.requestSubmit(); });
 
+function setControlsBusy(busy) {
+  conversionFields.disabled = gridFile.disabled = removeGrid.disabled = busy;
+}
+
 deviceLocation.addEventListener("click", () => {
   if (!navigator.geolocation) {
     locationStatus.textContent = "Device location is unavailable. Open the HTTPS site or enter coordinates manually.";
     return;
   }
   locationStatus.textContent = "Finding device location…";
-  conversionFields.disabled = gridFile.disabled = removeGrid.disabled = true;
-  function unlock() {
-    conversionFields.disabled = gridFile.disabled = removeGrid.disabled = false;
-  }
+  setControlsBusy(true);
   navigator.geolocation.getCurrentPosition(position => {
     const { latitude, longitude, accuracy, altitude, altitudeAccuracy } = position.coords;
     const hasHeight = Number.isFinite(altitude);
@@ -204,18 +209,15 @@ deviceLocation.addEventListener("click", () => {
       : Number.isFinite(altitudeAccuracy) ? `Reported height accuracy ${Math.ceil(altitudeAccuracy)} m.`
       : "The device supplied a height without an accuracy estimate.";
     locationStatus.textContent = `Device location, reported horizontal accuracy ${Math.ceil(accuracy)} m. ${heightStatus} G2296 is assumed for this approximate conversion.`;
-    unlock();
+    setControlsBusy(false);
     form.requestSubmit();
   }, error => {
     locationStatus.textContent = error.code === 1
       ? "Location permission was denied. You can enter coordinates manually."
       : "Could not get device location. Try again or enter coordinates manually.";
-    unlock();
+    setControlsBusy(false);
   }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 });
-
-let convert;
-let saved = false;
 
 async function persistenceStatus(request = false) {
   try {
@@ -242,7 +244,7 @@ function placeGridSetup() {
 }
 
 async function restoreGrid() {
-  gridFile.disabled = true;
+  setControlsBusy(true);
   try {
     const data = await loadSavedGrid();
     convert = makeConverter(data);
@@ -254,8 +256,7 @@ async function restoreGrid() {
       ? "Select the ZIP to install the grid."
       : "No saved grid could be loaded. Select the ZIP to use it in this browser.";
   } finally {
-    gridFile.disabled = false;
-    conversionFields.disabled = false;
+    setControlsBusy(false);
     removeGrid.hidden = !saved;
   }
 }
@@ -265,7 +266,7 @@ gridFile.addEventListener("change", async () => {
   if (!file) return;
   const previousStatus = gridStatus.textContent;
   const persistence = persistenceStatus(true);
-  gridFile.disabled = removeGrid.disabled = conversionFields.disabled = true;
+  setControlsBusy(true);
   gridStatus.textContent = "Reading the Ordnance Survey grid…";
   try {
     const data = await importGrid(file);
@@ -283,14 +284,13 @@ gridFile.addEventListener("change", async () => {
     gridStatus.textContent = error.message + (convert ? " " + previousStatus : "");
   } finally {
     gridFile.value = "";
-    gridFile.disabled = removeGrid.disabled = false;
-    conversionFields.disabled = false;
+    setControlsBusy(false);
     removeGrid.hidden = !saved;
   }
 });
 
 removeGrid.addEventListener("click", async () => {
-  gridFile.disabled = removeGrid.disabled = conversionFields.disabled = true;
+  setControlsBusy(true);
   try {
     await deleteSavedGrid();
     saved = false;
@@ -301,19 +301,41 @@ removeGrid.addEventListener("click", async () => {
   } catch {
     gridStatus.textContent = "The browser could not remove the saved grid.";
   } finally {
-    gridFile.disabled = removeGrid.disabled = false;
-    conversionFields.disabled = false;
+    setControlsBusy(false);
     removeGrid.hidden = !saved;
   }
 });
 
-restoreGrid();
-form.addEventListener("submit", async event => {
+function renderReport(points, source, inputNote) {
+  const headings = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (European plate)" };
+  result.replaceChildren();
+  for (const [key, heading] of Object.entries(headings)) {
+    if (!points[key]) continue;
+    if (result.hasChildNodes()) result.append("\n\n");
+    const title = document.createElement("strong");
+    title.textContent = heading + (key === source ? " · input" : "");
+    const { positions, height: heightText } = formatCoordinateResult(key, points[key]);
+    if (heightText) positions.push(heightText);
+    result.append(title, "\n" + positions.join("\n"));
+  }
+  if (inputNote) result.append("\n\n" + inputNote);
+  if (inputPoint.device) result.append("\n\n" + locationStatus.textContent);
+}
+
+function renderMapLinks(wgs) {
+  mapLinks.hidden = !wgs;
+  if (!wgs) return;
+  const [lat, lon] = wgs.slice(0, 2).map(value => value.toFixed(8));
+  const position = encodeURIComponent(`${lat},${lon}`);
+  get("google-map").href = `https://www.google.com/maps/search/?api=1&query=${position}`;
+  get("apple-map").href = `https://maps.apple.com/?ll=${position}&q=${position}`;
+  get("osm-map").href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;
+}
+
+form.addEventListener("submit", event => {
   event.preventDefault();
   if (!inputPoint) return;
   clearResult();
-  status.textContent = "Converting…";
-  conversionFields.disabled = gridFile.disabled = removeGrid.disabled = true;
   try {
     const { system: source, first, second, note: inputNote } = inputPoint;
     const date = inputPoint.date ?? preferredDate();
@@ -328,7 +350,7 @@ form.addEventListener("submit", async event => {
     let note = "Import the Ordnance Survey grid to convert between coordinate systems.";
     if (convert) {
       try {
-        ({ points, note } = await convert(source, ...input, date));
+        ({ points, note } = convert(source, ...input, date));
       } catch (error) {
         if (/outside the OSTN15/i.test(error.message)) throw error;
         note = error.message;
@@ -337,34 +359,12 @@ form.addEventListener("submit", async event => {
     points[source] = input;
     latestPoints = points;
     renderSummary();
-    result.replaceChildren();
-    for (const key of ["grid", "wgs", "etrs"].filter(key => points[key])) {
-      if (result.hasChildNodes()) result.append("\n\n");
-      const title = document.createElement("strong");
-      const heading = { grid: names.grid, wgs: "WGS 84 (GPS)", etrs: "ETRS89 (European plate)" }[key];
-      title.textContent = heading + (key === source ? " · input" : "");
-      const lines = formatCoordinateResult(key, points[key])
-        .map(line => line.replace(/ \(\d+ m grid square\)$/, ""));
-      result.append(title, "\n" + lines.join("\n"));
-    }
-    if (inputNote) result.append("\n\n" + inputNote);
-    if (locationStatus.textContent.startsWith("Device location,")) {
-      result.append("\n\n" + locationStatus.textContent);
-    }
-    mapLinks.hidden = !points.wgs;
-    if (points.wgs) {
-      const [lat, lon] = points.wgs.slice(0, 2).map(value => value.toFixed(8));
-      const position = encodeURIComponent(`${lat},${lon}`);
-      get("google-map").href = `https://www.google.com/maps/search/?api=1&query=${position}`;
-      get("apple-map").href = `https://maps.apple.com/?ll=${position}&q=${position}`;
-      get("osm-map").href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;
-    }
+    renderReport(points, source, inputNote);
+    renderMapLinks(points.wgs);
     output.hidden = fullOutput.hidden = false;
     status.textContent = note || "Conversion complete.";
   } catch (error) {
     status.textContent = error.message;
-  } finally {
-    conversionFields.disabled = gridFile.disabled = removeGrid.disabled = false;
   }
 });
 
@@ -377,6 +377,8 @@ async function copyText(text, label, select) {
     status.textContent = label + " selected. Use your device’s copy command.";
   }
 }
+
+restoreGrid();
 
 get("copy").addEventListener("click", () => {
   copyText(result.textContent, "All results", () => {

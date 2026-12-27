@@ -1,5 +1,16 @@
+// SPDX-License-Identifier: CC0-1.0
 const gridEntry = "OSTN15_OSGM15_DataFile.txt";
 const gridCache = "gb-coordinate-converter-ostn15-osgm15-v1.gz";
+const gridColumns = 701;
+const gridRows = 1251;
+const gridSpacing = 1000;
+const gridNodeCount = gridColumns * gridRows;
+const nodeBytes = 7;
+const mainlandDatum = 1;
+const outsideCoverage = 16;
+// The cache holds three signed millimetre shifts relative to these origins, then one datum byte.
+const shiftOrigins = [90000, -65000, 50000];
+const validDatumFlags = new Set([mainlandDatum, 2, 3, 4, 6, 7, 15, outsideCoverage]);
 const gridHeader = "Point_ID,ETRS89_Easting,ETRS89_Northing,ETRS89_OSGB36_EShift,"
   + "ETRS89_OSGB36_NShift,ETRS89_ODN_HeightShift,Height_Datum_Flag";
 const textDecoder = new TextDecoder();
@@ -67,20 +78,17 @@ async function importGrid(file) {
   if (!start || text.slice(0, start).trimEnd() !== gridHeader) {
     throw new Error("The grid has an unexpected column layout.");
   }
-  const nodes = gridColumns * gridRows;
-  const data = new DataView(new ArrayBuffer(nodes * nodeBytes));
-  const validFlags = new Set([1, 2, 3, 4, 6, 7, 15, 16]);
-  for (let i = 0; i < nodes; i++) {
+  const data = new DataView(new ArrayBuffer(gridNodeCount * nodeBytes));
+  for (let i = 0; i < gridNodeCount; i++) {
     const lineEnd = text.indexOf("\n", start);
     const end = lineEnd < 0 ? text.length : lineEnd;
     const fields = text.slice(start, end).split(",");
     start = end + 1;
     const [id, east, north, de, dn, dh, flag] = fields.map(Number);
-    const values = [Math.round(de * 1000) - 90000, Math.round(dn * 1000) + 65000,
-      Math.round(dh * 1000) - 50000];
+    const values = [de, dn, dh].map((shift, band) => Math.round(shift * 1000) - shiftOrigins[band]);
     if (fields.length !== 7 || fields.some(field => !field.trim()) || id !== i + 1
-        || east !== i % gridColumns * 1000 || north !== Math.floor(i / gridColumns) * 1000
-        || !validFlags.has(flag) || !values.every(value => value >= -32768 && value <= 32767)) {
+        || east !== i % gridColumns * gridSpacing || north !== Math.floor(i / gridColumns) * gridSpacing
+        || !validDatumFlags.has(flag) || !values.every(value => value >= -32768 && value <= 32767)) {
       throw new Error("The grid contains an invalid row at point " + (i + 1) + ".");
     }
     const offset = i * nodeBytes;
@@ -96,7 +104,7 @@ async function loadSavedGrid() {
   const handle = await root.getFileHandle(gridCache);
   const file = await handle.getFile();
   const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
-  return new DataView(await readExact(stream, gridColumns * gridRows * nodeBytes));
+  return new DataView(await readExact(stream, gridNodeCount * nodeBytes));
 }
 
 async function saveGrid(data) {

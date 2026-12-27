@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: CC0-1.0
 const cachePrefix = "gb-grid-converter-app-";
-const cacheName = cachePrefix + "beta-p-1";
+const cacheName = cachePrefix + "beta-q-1";
 const appUrl = new URL("./", self.location.href);
 const indexUrl = new URL("index.html", appUrl).href;
 const appFiles = [
@@ -28,7 +29,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (url.origin !== appUrl.origin) return;
   const isAppNavigation = request.mode === "navigate"
-    && (url.pathname === appUrl.pathname || url.pathname === new URL(indexUrl).pathname);
+    && (url.pathname === appUrl.pathname || url.pathname === appUrl.pathname + "index.html");
   const cacheKey = isAppNavigation ? indexUrl : url.href;
   if (!assetUrls.has(cacheKey)) return;
   event.respondWith((async () => {
